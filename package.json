@@ -9,9 +9,11 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "react-dom": "^19.2.3",
-    "react": "^19.2.3"
-  },
+  "firebase": "^12.2.1",
+  "react-dom": "^19.2.3",
+  "react": "^19.2.3"
+},
+
   "devDependencies": {
     "@types/node": "^22.14.0",
     "@vitejs/plugin-react": "^5.0.0",
