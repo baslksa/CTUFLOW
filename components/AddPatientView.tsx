@@ -20,9 +20,7 @@ const AddPatientView: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<Admission | null>(null);
   const [nextIndex, setNextIndex] = useState<number>(0);
-  useEffect(() => {
-  refreshNextIndex();
-}, []);
+  
 
 
   // Returns the next CTU index based on the most recent admission in Firestore
