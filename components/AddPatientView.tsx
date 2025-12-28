@@ -1,3 +1,5 @@
+import { db } from '../services/firebase';
+import { collection, addDoc, serverTimestamp } from "firebase/firestore";
 
 import React, { useState, useEffect } from 'react';
 import { storageService } from '../services/storageService';
@@ -20,7 +22,8 @@ const AddPatientView: React.FC = () => {
     refreshNextIndex();
   }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
+
     e.preventDefault();
     setError(null);
     setSuccess(null);
