@@ -1,40 +1,43 @@
-
 import React, { useEffect, useMemo, useState } from 'react';
 import { db } from '../services/firebase';
-import { collection, getDocs, orderBy, query } from 'firebase/firestore';
+import { 
+  collection, 
+  getDocs, 
+  orderBy, 
+  query 
+} from 'https://www.gstatic.com/firebasejs/12.7.0/firebase-firestore.js';
 
 import { CTUTeam, Admission } from '../types';
 import { CTU_ORDER } from '../constants';
 
 const AdmissionsTableView: React.FC = () => {
   const [admissions, setAdmissions] = useState<Admission[]>([]);
-
   const [filter, setFilter] = useState<string>('All');
+
   useEffect(() => {
-  const loadAdmissions = async () => {
-    try {
-      const q = query(
-        collection(db, 'admissions'),
-        orderBy('createdAt', 'desc')
-      );
+    const loadAdmissions = async () => {
+      try {
+        const q = query(
+          collection(db, 'admissions'),
+          orderBy('createdAt', 'desc')
+        );
 
-      const snap = await getDocs(q);
+        const snap = await getDocs(q);
 
-      const data = snap.docs.map((doc) => ({
-        id: doc.id,
-        ...(doc.data() as any),
-      })) as Admission[];
+        const data = snap.docs.map((doc) => ({
+          id: doc.id,
+          ...doc.data(),
+        })) as Admission[];
 
-      setAdmissions(data);
-    } catch (error) {
-      console.error('Failed to load admissions from Firestore', error);
-      setAdmissions([]);
-    }
-  };
+        setAdmissions(data);
+      } catch (error) {
+        console.error('Failed to load admissions from Firestore', error);
+        setAdmissions([]);
+      }
+    };
 
-  loadAdmissions();
-}, []);
-
+    loadAdmissions();
+  }, []);
 
   const stats = useMemo(() => {
     const counts = CTU_ORDER.reduce((acc, team) => {
@@ -54,27 +57,25 @@ const AdmissionsTableView: React.FC = () => {
   }, [admissions, filter]);
 
   const formatDate = (value: any) => {
-  if (!value) return '-';
+    if (!value) return '-';
 
-  // Firestore Timestamp → Date
-  if (typeof value?.toDate === 'function') {
-    return value.toDate().toLocaleString('en-US', {
+    // Firestore Timestamp → Date
+    if (typeof value?.toDate === 'function') {
+      return value.toDate().toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+
+    return new Date(value).toLocaleString('en-US', {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
     });
-  }
-
-  // Already string / number / Date
-  return new Date(value).toLocaleString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-};
-
+  };
 
   const getTeamColorClasses = (team: CTUTeam) => {
     switch (team) {
@@ -115,11 +116,11 @@ const AdmissionsTableView: React.FC = () => {
             <div key={team} className="bg-white border border-slate-200 p-5 rounded-2xl shadow-sm hover:border-emerald-200 transition-colors">
               <p className="text-[10px] uppercase font-bold text-slate-400 tracking-[0.2em] mb-1">{team.split('-')[1]}</p>
               <div className="flex items-end space-x-2">
-                <p className="text-3xl font-black text-slate-900">{stats[team]}</p>
+                <p className="text-3xl font-black text-slate-900">{stats[team as CTUTeam]}</p>
                 <div className="mb-1 w-full h-1.5 bg-slate-50 rounded-full overflow-hidden">
                   <div 
-                    className={`h-full transition-all duration-1000 ${getTeamColorClasses(team).split(' ')[1].replace('text-', 'bg-')}`} 
-                    style={{ width: `${stats.total > 0 ? (stats[team] / stats.total) * 100 : 0}%` }}
+                    className={`h-full transition-all duration-1000 ${getTeamColorClasses(team as CTUTeam).split(' ')[1].replace('text-', 'bg-')}`} 
+                    style={{ width: `${stats.total > 0 ? (stats[team as CTUTeam] / stats.total) * 100 : 0}%` }}
                   ></div>
                 </div>
               </div>
