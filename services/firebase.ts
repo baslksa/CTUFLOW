@@ -2,13 +2,13 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/12.7.0/firebas
 import { getFirestore } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-firestore.js";
 
 const firebaseConfig = {
-  apiKey: "AIzaSyApd0eExYCOZbrqs0jMM9YguTTJPUC5HfA",
+  apiKey: "AIzaSyAs_example_key", // Replace this with YOUR actual API key
   authDomain: "ctuflow-6774f.firebaseapp.com",
   projectId: "ctuflow-6774f",
   storageBucket: "ctuflow-6774f.firebasestorage.app",
-  messagingSenderId: "378886808884",
-  appId: "1:378886808884:web:14e1b9e2c9a131b3037161"
+  messagingSenderId: "36737525287",
+  appId: "1:36737525287:web:866299f1b0728c8945f8f8"
 };
 
-export const app = initializeApp(firebaseConfig);
+const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
