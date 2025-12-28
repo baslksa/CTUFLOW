@@ -1,0 +1,5 @@
+{
+  "name": "CTU Round-Robin Admissions Manager",
+  "description": "A streamlined clinical tool for hospital admissions that automatically assigns incoming patients to CTU teams (A-E) using a persistent round-robin cycle, featuring live stats and filtered views.",
+  "requestFramePermissions": []
+}

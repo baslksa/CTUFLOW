@@ -1,0 +1,155 @@
+
+import React from 'react';
+import { ViewState } from '../types';
+
+interface LayoutProps {
+  children: React.ReactNode;
+  currentView: ViewState;
+  onNavigate: (view: ViewState) => void;
+}
+
+const Layout: React.FC<LayoutProps> = ({ children, currentView, onNavigate }) => {
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50/50">
+      <header className="bg-white/90 backdrop-blur-md sticky top-0 z-50 border-b border-slate-200/60 shadow-sm">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex justify-between items-center">
+          <div 
+            className="flex items-center space-x-4 cursor-pointer group" 
+            onClick={() => onNavigate('HOME')}
+          >
+            <div className="relative">
+              {/* Soft environmental glow */}
+              <div className="absolute inset-0 bg-emerald-500/10 blur-xl rounded-full scale-150 group-hover:bg-emerald-500/20 transition-all duration-500"></div>
+              
+              {/* Penta-Flow Logo: Light Version */}
+              <div className="relative w-11 h-11 bg-white rounded-xl flex items-center justify-center p-1.5 shadow-[0_4px_20px_rgba(0,0,0,0.05)] border border-slate-200 group-hover:scale-105 group-hover:border-emerald-200 transition-all duration-300">
+                <svg 
+                  viewBox="0 0 100 100" 
+                  xmlns="http://www.w3.org/2000/svg" 
+                  className="w-full h-full text-emerald-600"
+                >
+                  {/* Precise Mathematical 5-Segment Ring (Teams A-E) */}
+                  {/* Segment 1 (Team A) - Full Strength */}
+                  <circle
+                    cx="50" cy="50" r="36"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="14"
+                    strokeLinecap="round"
+                    strokeDasharray="36 12"
+                    strokeDashoffset="25"
+                    className="text-emerald-600"
+                  />
+                  {/* Segment 2 */}
+                  <circle
+                    cx="50" cy="50" r="36"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="14"
+                    strokeLinecap="round"
+                    strokeDasharray="36 12"
+                    strokeDashoffset="73"
+                    className="text-emerald-500 opacity-70"
+                  />
+                  {/* Segment 3 */}
+                  <circle
+                    cx="50" cy="50" r="36"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="14"
+                    strokeLinecap="round"
+                    strokeDasharray="36 12"
+                    strokeDashoffset="121"
+                    className="text-emerald-400 opacity-50"
+                  />
+                  {/* Segment 4 */}
+                  <circle
+                    cx="50" cy="50" r="36"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="14"
+                    strokeLinecap="round"
+                    strokeDasharray="36 12"
+                    strokeDashoffset="169"
+                    className="text-emerald-300 opacity-30"
+                  />
+                  {/* Segment 5 */}
+                  <circle
+                    cx="50" cy="50" r="36"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="14"
+                    strokeLinecap="round"
+                    strokeDasharray="36 12"
+                    strokeDashoffset="217"
+                    className="text-emerald-200 opacity-20"
+                  />
+                  
+                  {/* Subtle inner core */}
+                  <circle cx="50" cy="50" r="4" className="fill-slate-200" />
+                </svg>
+              </div>
+            </div>
+            
+            <div className="flex flex-col">
+              <h1 className="text-xl font-black tracking-tight text-slate-900 leading-tight">
+                CTU<span className="text-emerald-600">FLOW</span>
+              </h1>
+              <div className="flex items-center space-x-1">
+                <span className="h-1 w-1 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span className="text-[9px] uppercase tracking-[0.25em] text-slate-400 font-bold">
+                  Clinical Admissions
+                </span>
+              </div>
+            </div>
+          </div>
+          
+          {currentView !== 'HOME' && (
+            <button 
+              onClick={() => onNavigate('HOME')}
+              className="group flex items-center space-x-2 px-4 py-2 text-xs font-bold uppercase tracking-wider bg-slate-50 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 rounded-lg transition-all border border-slate-200 hover:border-emerald-200 shadow-sm"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 group-hover:-translate-x-0.5 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+              </svg>
+              <span>Back to Menu</span>
+            </button>
+          )}
+        </div>
+      </header>
+      
+      <main className="flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {children}
+      </main>
+
+      <footer className="bg-white border-t border-slate-200 py-12 text-center">
+        <div className="max-w-7xl mx-auto px-4">
+          <div className="flex flex-col items-center space-y-4">
+            <div className="flex justify-center space-x-3">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500/40"></span>
+              <span className="h-1.5 w-1.5 rounded-full bg-blue-500/40"></span>
+              <span className="h-1.5 w-1.5 rounded-full bg-indigo-500/40"></span>
+            </div>
+            
+            <div className="space-y-1">
+              <p className="text-slate-900 font-extrabold text-sm tracking-widest uppercase">
+                CTU ADMISSIONS SYSTEM
+              </p>
+              <p className="text-slate-400 text-xs font-medium">
+                Clinical Teaching Unit &bull; Flow Management Portal
+              </p>
+            </div>
+            
+            <div className="pt-6 border-t border-slate-100 w-24"></div>
+            
+            <p className="text-slate-400 text-[10px] font-bold uppercase tracking-[0.3em]">
+              &copy; {new Date().getFullYear()} All rights reserved to Basil Alanazi — AxonFuture
+            </p>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+};
+
+export default Layout;
