@@ -2,7 +2,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/12.7.0/firebas
 import { getFirestore } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-firestore.js";
 
 const firebaseConfig = {
-  apiKey: "AIzaSyAs_example_key", // Replace this with YOUR actual API key
+  apiKey: "AIzaSyAs_example_key_from_your_config", 
   authDomain: "ctuflow-6774f.firebaseapp.com",
   projectId: "ctuflow-6774f",
   storageBucket: "ctuflow-6774f.firebasestorage.app",
