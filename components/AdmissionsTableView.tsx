@@ -1,12 +1,40 @@
 
-import React, { useState, useMemo } from 'react';
-import { storageService } from '../services/storageService';
+import React, { useEffect, useMemo, useState } from 'react';
+import { db } from '../services/firebase';
+import { collection, getDocs, orderBy, query } from 'firebase/firestore';
+
 import { CTUTeam, Admission } from '../types';
 import { CTU_ORDER } from '../constants';
 
 const AdmissionsTableView: React.FC = () => {
-  const [admissions] = useState<Admission[]>(() => storageService.getAdmissions());
+  const [admissions, setAdmissions] = useState<Admission[]>([]);
+
   const [filter, setFilter] = useState<string>('All');
+  useEffect(() => {
+  const loadAdmissions = async () => {
+    try {
+      const q = query(
+        collection(db, 'admissions'),
+        orderBy('createdAt', 'desc')
+      );
+
+      const snap = await getDocs(q);
+
+      const data = snap.docs.map((doc) => ({
+        id: doc.id,
+        ...(doc.data() as any),
+      })) as Admission[];
+
+      setAdmissions(data);
+    } catch (error) {
+      console.error('Failed to load admissions from Firestore', error);
+      setAdmissions([]);
+    }
+  };
+
+  loadAdmissions();
+}, []);
+
 
   const stats = useMemo(() => {
     const counts = CTU_ORDER.reduce((acc, team) => {
@@ -25,14 +53,28 @@ const AdmissionsTableView: React.FC = () => {
     return admissions.filter(a => a.assignedCTU === filter);
   }, [admissions, filter]);
 
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleString('en-US', {
+  const formatDate = (value: any) => {
+  if (!value) return '-';
+
+  // Firestore Timestamp → Date
+  if (typeof value?.toDate === 'function') {
+    return value.toDate().toLocaleString('en-US', {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
-      minute: '2-digit'
+      minute: '2-digit',
     });
-  };
+  }
+
+  // Already string / number / Date
+  return new Date(value).toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
 
   const getTeamColorClasses = (team: CTUTeam) => {
     switch (team) {
