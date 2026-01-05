@@ -1,4 +1,5 @@
-import { initializeApp } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-app.js";
+import { initializeApp, getApp, getApps } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-app.js";
+
 
 import { getFirestore } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-firestore.js";
 console.log("ENV PROJECT ID =", import.meta.env.VITE_FIREBASE_PROJECT_ID);
@@ -12,13 +13,13 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
-// Safe initialization
+// Safe initialization (prevents duplicate-app)
 let app;
 try {
-  app = initializeApp(firebaseConfig);
-
+  app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 } catch (error) {
   console.error("Firebase initialization error:", error);
 }
+
 
 export const db = getFirestore(app);
