@@ -43,7 +43,8 @@ const AddPatientView: React.FC = () => {
 if (!lastNonManual) return 0;
 
 
-      const lastCTU = lastNonManual.assignedCTU as string | undefined;
+      const lastCTU = (lastNonManual.assignedCTU as string | undefined)?.replace("CTU-", "");
+
 const lastIdx = lastCTU ? CTU_ORDER.indexOf(lastCTU as any) : -1;
 
 
