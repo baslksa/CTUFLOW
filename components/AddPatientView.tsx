@@ -16,6 +16,9 @@ import { CTU_ORDER } from "../constants";
 const AddPatientView: React.FC = () => {
   const [mrn, setMrn] = useState("");
   const [reason, setReason] = useState("");
+ const [manualCTU, setManualCTU] = useState<string>("");
+
+
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<Admission | null>(null);
   const [nextIndex, setNextIndex] = useState<number>(0);
@@ -75,7 +78,8 @@ const AddPatientView: React.FC = () => {
 
       // Get fresh index directly from DB to prevent collisions
       const idx = await getNextIndexFromFirestore();
-      const assignedCTU = CTU_ORDER[idx];
+      const assignedCTU = manualCTU || CTU_ORDER[idx];
+
 
       await addDoc(collection(db, "admissions"), {
         mrn: mrnValue,
@@ -167,6 +171,28 @@ const AddPatientView: React.FC = () => {
                 />
               </div>
             </div>
+{/* Manual CTU Override (7-day bounceback) */}
+<div className="space-y-2">
+  <label className="text-xs font-black uppercase tracking-[0.2em] text-slate-400 block ml-1">
+    Manual CTU Override (7-day bounceback)
+  </label>
+
+  <select
+    value={manualCTU}
+    onChange={(e) => setManualCTU(e.target.value)}
+    className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-100 rounded-2xl focus:bg-white focus:ring-4 focus:ring-amber-200 focus:border-amber-400 outline-none transition-all font-bold text-slate-700"
+  >
+    <option value="">— Auto (use turn order) —</option>
+    <option value="CTU-A">CTU-A</option>
+    <option value="CTU-B">CTU-B</option>
+    <option value="CTU-C">CTU-C</option>
+    <option value="CTU-D">CTU-D</option>
+  </select>
+
+  <p className="text-xs text-slate-400 ml-1">
+    Use only if patient re-presented within 7 days and must return to prior CTU
+  </p>
+</div>
 
             <div className="space-y-2">
               <label htmlFor="reason" className="text-xs font-black uppercase tracking-[0.2em] text-slate-400 block ml-1">Clinical Indication</label>
