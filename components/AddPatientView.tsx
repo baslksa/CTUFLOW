@@ -29,17 +29,23 @@ const AddPatientView: React.FC = () => {
       const q = query(
         collection(db, "admissions"),
         orderBy("createdAt", "desc"),
-        limit(1)
+        limit(10)
       );
 
       const snap = await getDocs(q);
 
       if (snap.empty) return 0;
 
-      const last = snap.docs[0].data();
-      const lastCTU = last?.assignedCTU as string | undefined;
+      const lastNonManual = snap.docs
+  .map((d) => d.data() as { assignedCTU?: string; isManualOverride?: boolean })
+  .find((d) => d.isManualOverride === false);
 
-      const lastIdx = lastCTU ? CTU_ORDER.indexOf(lastCTU as any) : -1;
+if (!lastNonManual) return 0;
+
+
+      const lastCTU = lastNonManual.assignedCTU as string | undefined;
+const lastIdx = lastCTU ? CTU_ORDER.indexOf(lastCTU as any) : -1;
+
 
       return lastIdx >= 0 ? (lastIdx + 1) % CTU_ORDER.length : 0;
     } catch (e) {
