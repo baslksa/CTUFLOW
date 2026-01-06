@@ -23,3 +23,6 @@ try {
 
 
 export const db = getFirestore(app);
+console.log("RUNTIME FIREBASE PROJECT =", app?.options?.projectId);
+console.log("RUNTIME FIRESTORE PROJECT =", db?.app?.options?.projectId);
+
