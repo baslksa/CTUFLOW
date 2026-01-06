@@ -187,6 +187,8 @@ const AddPatientView: React.FC = () => {
     <option value="CTU-B">CTU-B</option>
     <option value="CTU-C">CTU-C</option>
     <option value="CTU-D">CTU-D</option>
+    <option value="CTU-E">CTU-E</option>
+
   </select>
 
   <p className="text-xs text-slate-400 ml-1">
