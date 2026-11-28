@@ -13,6 +13,9 @@ export interface Admission {
   reason: string;
   assignedCTU: CTUTeam;
   createdAt: string;
+  isSafetyAdmission?: boolean;
 }
+
+export type CTUConsultantsMap = Record<CTUTeam, string>;
 
 export type ViewState = 'HOME' | 'ADD_PATIENT' | 'VIEW_ADMISSIONS';

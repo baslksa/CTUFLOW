@@ -184,8 +184,15 @@ const AdmissionsTableView: React.FC = () => {
               {filteredAdmissions.length > 0 ? (
                 filteredAdmissions.map((admission) => (
                   <tr key={admission.id} className="hover:bg-slate-50/50 transition-colors group">
-                    <td className="px-8 py-5 whitespace-nowrap font-mono text-sm font-bold text-slate-900">
-                      {admission.mrn}
+                    <td className="px-8 py-5 whitespace-nowrap">
+                      <div className="font-mono text-sm font-bold text-slate-900">
+                        {admission.mrn}
+                      </div>
+                      {Boolean(admission.isSafetyAdmission) && (
+                        <span className="mt-1 inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-50 text-red-600 border border-red-100">
+                          Safety Admission
+                        </span>
+                      )}
                     </td>
                     <td className="px-8 py-5 text-sm font-medium text-slate-600 max-w-md">
                       <div className="line-clamp-1 group-hover:line-clamp-none transition-all">

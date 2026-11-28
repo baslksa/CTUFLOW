@@ -1,5 +1,5 @@
 
-import { Admission, CTUTeam } from '../types';
+import { Admission, CTUConsultantsMap, CTUTeam } from '../types';
 import { STORAGE_KEYS, CTU_ORDER, RETENTION_PERIOD_MS } from '../constants';
 
 const memoryStorage = new Map<string, string>();
@@ -28,7 +28,39 @@ const generateId = (): string => {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 };
 
+const createEmptyConsultants = (): CTUConsultantsMap => ({
+  [CTUTeam.A]: '',
+  [CTUTeam.B]: '',
+  [CTUTeam.C]: '',
+  [CTUTeam.D]: '',
+  [CTUTeam.E]: '',
+});
+
 export const storageService = {
+  getConsultants: (): CTUConsultantsMap => {
+    const defaults = createEmptyConsultants();
+    const data = safeGetItem(STORAGE_KEYS.CTU_CONSULTANTS);
+    if (!data) return defaults;
+
+    try {
+      const parsed = JSON.parse(data);
+      if (!parsed || typeof parsed !== 'object') return defaults;
+
+      for (const team of CTU_ORDER) {
+        if (typeof parsed[team] === 'string') {
+          defaults[team] = parsed[team];
+        }
+      }
+      return defaults;
+    } catch {
+      return defaults;
+    }
+  },
+
+  saveConsultants: (consultants: CTUConsultantsMap): void => {
+    safeSetItem(STORAGE_KEYS.CTU_CONSULTANTS, JSON.stringify(consultants));
+  },
+
   getAdmissions: (): Admission[] => {
     const data = safeGetItem(STORAGE_KEYS.ADMISSIONS);
     if (!data) return [];
@@ -71,7 +103,12 @@ export const storageService = {
     safeSetItem(STORAGE_KEYS.NEXT_CTU_INDEX, index.toString());
   },
 
-  addAdmission: (mrn: string, reason: string, manualCTU?: CTUTeam): { admission: Admission; error?: string } => {
+  addAdmission: (
+    mrn: string,
+    reason: string,
+    manualCTU?: CTUTeam,
+    isSafetyAdmission: boolean = false
+  ): { admission: Admission; error?: string } => {
     // Note: getAdmissions() here will also prune old data before checking for unique MRN
     const admissions = storageService.getAdmissions();
     
@@ -89,6 +126,7 @@ export const storageService = {
       reason,
       assignedCTU: assignedTeam,
       createdAt: new Date().toISOString(),
+      isSafetyAdmission: Boolean(isSafetyAdmission),
     };
 
     const updatedAdmissions = [newAdmission, ...admissions];

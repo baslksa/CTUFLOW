@@ -11,13 +11,17 @@ import {
 } from "firebase/firestore";
 
 import React, { useEffect, useState } from "react";
-import { Admission, CTUTeam } from "../types";
-import { CTU_ORDER } from "../constants";
+import { Admission, CTUConsultantsMap, CTUTeam } from "../types";
+import { CTU_CONSULTANTS, CTU_ORDER } from "../constants";
 
 const AddPatientView: React.FC = () => {
   const [mrn, setMrn] = useState("");
   const [reason, setReason] = useState("");
   const [manualCTU, setManualCTU] = useState<string>("");
+  const [isSafetyAdmission, setIsSafetyAdmission] = useState<boolean>(false);
+  const [consultants, setConsultants] = useState<CTUConsultantsMap>(() =>
+    storageService.getConsultants()
+  );
 
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<Admission | null>(null);
@@ -88,7 +92,8 @@ const AddPatientView: React.FC = () => {
         const result = storageService.addAdmission(
           mrnValue,
           reasonValue,
-          manualCTU ? (manualCTU as CTUTeam) : undefined
+          manualCTU ? (manualCTU as CTUTeam) : undefined,
+          isSafetyAdmission
         );
         if (result.error) {
           setError(result.error);
@@ -98,6 +103,7 @@ const AddPatientView: React.FC = () => {
         setMrn("");
         setReason("");
         setManualCTU("");
+        setIsSafetyAdmission(false);
         refreshNextIndex();
         return;
       }
@@ -111,6 +117,7 @@ const AddPatientView: React.FC = () => {
         reason: reasonValue,
         assignedCTU,
         isManualOverride: Boolean(manualCTU),
+        isSafetyAdmission: Boolean(isSafetyAdmission),
         createdAt: serverTimestamp(),
       });
 
@@ -118,11 +125,13 @@ const AddPatientView: React.FC = () => {
         mrn: mrnValue,
         reason: reasonValue,
         assignedCTU,
+        isSafetyAdmission: Boolean(isSafetyAdmission),
       } as Admission);
 
       setMrn("");
       setReason("");
       setManualCTU("");
+      setIsSafetyAdmission(false);
       refreshNextIndex();
     } catch (err: unknown) {
       console.error("Save error:", err);
@@ -130,12 +139,38 @@ const AddPatientView: React.FC = () => {
     }
   };
 
+  const handleConsultantChange = (team: CTUTeam, consultant: string) => {
+    setConsultants((prev) => {
+      const updated = { ...prev, [team]: consultant };
+      storageService.saveConsultants(updated);
+      return updated;
+    });
+  };
+
+  const getTeamCircleClasses = (team: CTUTeam) => {
+    switch (team) {
+      case CTUTeam.A:
+        return "bg-blue-50 text-blue-600 border-blue-200";
+      case CTUTeam.B:
+        return "bg-indigo-50 text-indigo-600 border-indigo-200";
+      case CTUTeam.C:
+        return "bg-emerald-50 text-emerald-600 border-emerald-200";
+      case CTUTeam.D:
+        return "bg-amber-50 text-amber-600 border-amber-200";
+      case CTUTeam.E:
+        return "bg-purple-50 text-purple-600 border-purple-200";
+      default:
+        return "bg-slate-50 text-slate-600 border-slate-200";
+    }
+  };
+
   const getTeamShortName = (team: CTUTeam) => team.split("-")[1];
 
   return (
-    <div className="max-w-2xl mx-auto py-4">
-      <div className="bg-white rounded-[2.5rem] shadow-2xl shadow-slate-200/60 border border-slate-200 overflow-hidden">
-        <div className="h-2 bg-gradient-to-r from-emerald-500 via-teal-500 to-blue-500"></div>
+    <div className="max-w-6xl mx-auto py-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <div className="lg:col-span-7 order-1 bg-white rounded-[2.5rem] shadow-2xl shadow-slate-200/60 border border-slate-200 overflow-hidden">
+          <div className="h-2 bg-gradient-to-r from-emerald-500 via-teal-500 to-blue-500"></div>
 
         <div className="p-8 sm:p-12">
           <div className="flex items-center space-x-5 mb-10">
@@ -198,10 +233,10 @@ const AddPatientView: React.FC = () => {
                 />
               </div>
             </div>
-{/* Manual CTU Override (7-day bounceback) */}
+{/* Readmission Within 7 Days */}
 <div className="space-y-2">
   <label className="text-xs font-black uppercase tracking-[0.2em] text-slate-400 block ml-1">
-    Manual CTU Override (7-day bounceback)
+    Readmission Within 7 Days
   </label>
 
   <select
@@ -209,7 +244,7 @@ const AddPatientView: React.FC = () => {
     onChange={(e) => setManualCTU(e.target.value)}
     className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-100 rounded-2xl focus:bg-white focus:ring-4 focus:ring-amber-200 focus:border-amber-400 outline-none transition-all font-bold text-slate-700"
   >
-    <option value="">— Auto (use turn order) —</option>
+    <option value="">Routine Admission</option>
     <option value="CTU-A">CTU-A</option>
     <option value="CTU-B">CTU-B</option>
     <option value="CTU-C">CTU-C</option>
@@ -219,7 +254,7 @@ const AddPatientView: React.FC = () => {
   </select>
 
   <p className="text-xs text-slate-400 ml-1">
-    Use only if patient re-presented within 7 days and must return to prior CTU
+    For readmissions within 7 days, select the patient's previous CTU.
   </p>
 </div>
 
@@ -237,12 +272,56 @@ const AddPatientView: React.FC = () => {
             </div>
 
             <button
+              type="button"
+              role="switch"
+              aria-checked={isSafetyAdmission}
+              onClick={() => setIsSafetyAdmission((prev) => !prev)}
+              className={`w-full flex items-center justify-between px-5 py-4 rounded-2xl border-2 transition-all text-left cursor-pointer ${
+                isSafetyAdmission
+                  ? "bg-red-50 border-red-300 text-red-700"
+                  : "bg-slate-50 border-slate-100 hover:border-slate-200 text-slate-700"
+              }`}
+            >
+              <span className="flex items-center space-x-3">
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  className={`h-5 w-5 flex-shrink-0 transition-colors ${
+                    isSafetyAdmission ? "text-red-600" : "text-slate-400"
+                  }`}
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zm0-14v4m0 4h.01"
+                  />
+                </svg>
+                <span className="text-sm font-bold">Safety Admission</span>
+              </span>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors ${
+                  isSafetyAdmission ? "bg-red-500" : "bg-slate-200"
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                    isSafetyAdmission ? "translate-x-6" : "translate-x-1"
+                  }`}
+                />
+              </span>
+            </button>
+
+            <button
               type="submit"
               className="group relative w-full overflow-hidden bg-slate-900 text-white py-5 px-6 rounded-2xl font-black text-sm uppercase tracking-[0.2em] hover:bg-slate-800 transition-all shadow-xl shadow-slate-200 active:scale-[0.98]"
             >
               <div className="absolute inset-0 bg-gradient-to-r from-emerald-600 to-teal-600 opacity-0 group-hover:opacity-100 transition-opacity"></div>
               <span className="relative flex items-center justify-center">
-                Submit & Auto-Assign
+                Confirm Admission
                 <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 ml-2 group-hover:translate-x-1 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M13 7l5 5m0 0l-5 5m5-5H6" />
                 </svg>
@@ -252,7 +331,60 @@ const AddPatientView: React.FC = () => {
         </div>
       </div>
 
-      <div className="mt-10 bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col items-center">
+      {/* CTU Consultants Panel */}
+      <aside className="lg:col-span-5 lg:row-span-2 order-2 bg-white rounded-[2rem] shadow-xl shadow-slate-200/60 border border-slate-200 overflow-hidden">
+        <div className="h-2 bg-gradient-to-r from-emerald-500 via-teal-500 to-blue-500"></div>
+
+        <div className="p-6 sm:p-8">
+          <div className="flex items-center space-x-3.5 mb-6">
+            <div className="w-11 h-11 bg-slate-900 rounded-xl flex items-center justify-center shadow-lg shadow-slate-200 flex-shrink-0">
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+            </div>
+            <div>
+              <h3 className="text-xl font-black text-slate-900 tracking-tight leading-none">CTU Consultants</h3>
+              <p className="text-slate-400 font-bold uppercase tracking-[0.2em] text-[10px] mt-1.5">Active Team Roster</p>
+            </div>
+          </div>
+
+          <div className="space-y-3.5">
+            {CTU_ORDER.map((team) => (
+              <div key={team} className="flex items-center space-x-3">
+                <div
+                  className={`w-10 h-10 rounded-full flex-shrink-0 flex items-center justify-center text-sm font-black border ${getTeamCircleClasses(team)}`}
+                  title={team}
+                >
+                  {getTeamShortName(team)}
+                </div>
+
+                <div className="relative flex-1">
+                  <select
+                    aria-label={`${team} Consultant`}
+                    value={consultants[team] || ""}
+                    onChange={(e) => handleConsultantChange(team, e.target.value)}
+                    className="appearance-none w-full bg-slate-50 border-2 border-slate-100 hover:border-slate-200 rounded-xl px-4 py-2.5 pr-9 text-sm font-bold text-slate-700 focus:bg-white focus:ring-4 focus:ring-emerald-100 focus:border-emerald-400 outline-none transition-all cursor-pointer"
+                  >
+                    <option value="">Unassigned</option>
+                    {CTU_CONSULTANTS.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400">
+                    <svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+                      <path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z" />
+                    </svg>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </aside>
+
+      <div className="lg:col-span-7 order-3 bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col items-center">
         <p className="text-[10px] font-black uppercase tracking-[0.3em] text-slate-400 mb-4">Team Assignment Rotation</p>
         <div className="flex items-center space-x-4">
           {CTU_ORDER.map((team, idx) => {
@@ -282,6 +414,7 @@ const AddPatientView: React.FC = () => {
             );
           })}
         </div>
+      </div>
       </div>
     </div>
   );

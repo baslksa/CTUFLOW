@@ -8,7 +8,7 @@ interface HomeViewProps {
 
 const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
   return (
-    <div className="flex flex-col items-center justify-center space-y-12 py-12">
+    <div className="flex flex-col items-center justify-center space-y-10 py-10">
       <div className="text-center max-w-2xl px-4">
         <h2 className="text-4xl font-extrabold tracking-tight sm:text-5xl lg:text-6xl">
           <span className="block text-slate-900">Hospital</span>
@@ -16,9 +16,6 @@ const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
             Flow Coordination
           </span>
         </h2>
-        <p className="mt-6 text-xl text-slate-500 leading-relaxed font-medium">
-          Smart, automated assignments to balance workloads and simplify patient flow.
-        </p>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-8 w-full max-w-5xl px-4">
@@ -38,7 +35,7 @@ const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
           <div className="relative">
             <span className="text-2xl font-bold text-slate-900 block mb-2">Add a New Patient</span>
             <p className="text-slate-500 font-medium leading-relaxed">
-              Register a patient and instantly assign them to the next available CTU team in the cycle.
+              Admit a new patient to the next CTU team.
             </p>
           </div>
           
@@ -66,7 +63,7 @@ const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
           <div className="relative">
             <span className="text-2xl font-bold text-slate-900 block mb-2">View Admissions</span>
             <p className="text-slate-500 font-medium leading-relaxed">
-              Check team workloads, view total admissions, and find patient clinical summaries.
+              View admitted patients and their assigned teams.
             </p>
           </div>
 
