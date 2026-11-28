@@ -1,8 +1,5 @@
-import { initializeApp, getApp, getApps } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-app.js";
-
-
-import { getFirestore } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-firestore.js";
-console.log("ENV PROJECT ID =", import.meta.env.VITE_FIREBASE_PROJECT_ID);
+import { initializeApp, getApp, getApps, type FirebaseApp } from "firebase/app";
+import { getFirestore, type Firestore } from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -13,16 +10,22 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
-// Safe initialization (prevents duplicate-app)
-let app;
-try {
-  app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-} catch (error) {
-  console.error("Firebase initialization error:", error);
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig.apiKey && firebaseConfig.projectId
+);
+
+let app: FirebaseApp | null = null;
+let db: Firestore | null = null;
+
+if (isFirebaseConfigured) {
+  try {
+    app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+    db = getFirestore(app);
+  } catch (error) {
+    console.error("Firebase initialization error:", error);
+  }
+} else {
+  console.warn("Firebase env vars not configured — using local storage fallback.");
 }
 
-
-export const db = getFirestore(app);
-console.log("RUNTIME FIREBASE PROJECT =", app?.options?.projectId);
-console.log("RUNTIME FIRESTORE PROJECT =", db?.app?.options?.projectId);
-
+export { db };

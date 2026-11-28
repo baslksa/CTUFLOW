@@ -1,4 +1,5 @@
-import { db } from "../services/firebase";
+import { db, isFirebaseConfigured } from "../services/firebase";
+import { storageService } from "../services/storageService";
 import {
   collection,
   addDoc,
@@ -7,7 +8,7 @@ import {
   orderBy,
   limit,
   getDocs,
-} from "https://www.gstatic.com/firebasejs/12.7.0/firebase-firestore.js";
+} from "firebase/firestore";
 
 import React, { useEffect, useState } from "react";
 import { Admission, CTUTeam } from "../types";
@@ -16,15 +17,18 @@ import { CTU_ORDER } from "../constants";
 const AddPatientView: React.FC = () => {
   const [mrn, setMrn] = useState("");
   const [reason, setReason] = useState("");
- const [manualCTU, setManualCTU] = useState<string>("");
-
+  const [manualCTU, setManualCTU] = useState<string>("");
 
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<Admission | null>(null);
   const [nextIndex, setNextIndex] = useState<number>(0);
 
-  // Returns the next CTU index based on the most recent admission in Firestore
+  // Returns the next CTU index based on the most recent admission in Firestore (or localStorage fallback)
   const getNextIndexFromFirestore = async (): Promise<number> => {
+    if (!isFirebaseConfigured || !db) {
+      return storageService.getNextCTUIndex();
+    }
+
     try {
       const q = query(
         collection(db, "admissions"),
@@ -37,16 +41,13 @@ const AddPatientView: React.FC = () => {
       if (snap.empty) return 0;
 
       const lastNonManual = snap.docs
-  .map((d) => d.data() as { assignedCTU?: string; isManualOverride?: boolean })
-  .find((d) => d.isManualOverride === false);
+        .map((d) => d.data() as { assignedCTU?: string; isManualOverride?: boolean })
+        .find((d) => d.isManualOverride === false);
 
-if (!lastNonManual) return 0;
-
+      if (!lastNonManual) return 0;
 
       const lastCTU = (lastNonManual.assignedCTU as string | undefined)?.replace("CTU-", "");
-
-const lastIdx = lastCTU ? CTU_ORDER.indexOf(lastCTU as any) : -1;
-
+      const lastIdx = lastCTU ? CTU_ORDER.indexOf(`CTU-${lastCTU}` as CTUTeam) : -1;
 
       return lastIdx >= 0 ? (lastIdx + 1) % CTU_ORDER.length : 0;
     } catch (e) {
@@ -83,15 +84,33 @@ const lastIdx = lastCTU ? CTU_ORDER.indexOf(lastCTU as any) : -1;
       const mrnValue = mrn.trim();
       const reasonValue = reason.trim();
 
+      if (!isFirebaseConfigured || !db) {
+        const result = storageService.addAdmission(
+          mrnValue,
+          reasonValue,
+          manualCTU ? (manualCTU as CTUTeam) : undefined
+        );
+        if (result.error) {
+          setError(result.error);
+          return;
+        }
+        setSuccess(result.admission);
+        setMrn("");
+        setReason("");
+        setManualCTU("");
+        refreshNextIndex();
+        return;
+      }
+
       // Get fresh index directly from DB to prevent collisions
       const idx = await getNextIndexFromFirestore();
       const assignedCTU = manualCTU || CTU_ORDER[idx];
-
 
       await addDoc(collection(db, "admissions"), {
         mrn: mrnValue,
         reason: reasonValue,
         assignedCTU,
+        isManualOverride: Boolean(manualCTU),
         createdAt: serverTimestamp(),
       });
 
@@ -99,12 +118,13 @@ const lastIdx = lastCTU ? CTU_ORDER.indexOf(lastCTU as any) : -1;
         mrn: mrnValue,
         reason: reasonValue,
         assignedCTU,
-      } as any);
+      } as Admission);
 
       setMrn("");
       setReason("");
+      setManualCTU("");
       refreshNextIndex();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Save error:", err);
       setError("Failed to save admission. Check console for details.");
     }

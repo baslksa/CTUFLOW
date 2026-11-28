@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { db } from '../services/firebase';
+import { db, isFirebaseConfigured } from '../services/firebase';
+import { storageService } from '../services/storageService';
 import { 
   collection, 
   getDocs, 
   orderBy, 
   query 
-} from 'https://www.gstatic.com/firebasejs/12.7.0/firebase-firestore.js';
+} from 'firebase/firestore';
 
 import { CTUTeam, Admission } from '../types';
 import { CTU_ORDER } from '../constants';
@@ -16,6 +17,11 @@ const AdmissionsTableView: React.FC = () => {
 
   useEffect(() => {
     const loadAdmissions = async () => {
+      if (!isFirebaseConfigured || !db) {
+        setAdmissions(storageService.getAdmissions());
+        return;
+      }
+
       try {
         const q = query(
           collection(db, 'admissions'),
@@ -32,7 +38,7 @@ const AdmissionsTableView: React.FC = () => {
         setAdmissions(data);
       } catch (error) {
         console.error('Failed to load admissions from Firestore', error);
-        setAdmissions([]);
+        setAdmissions(storageService.getAdmissions());
       }
     };
 

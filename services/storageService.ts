@@ -2,12 +2,45 @@
 import { Admission, CTUTeam } from '../types';
 import { STORAGE_KEYS, CTU_ORDER, RETENTION_PERIOD_MS } from '../constants';
 
+const memoryStorage = new Map<string, string>();
+
+const safeGetItem = (key: string): string | null => {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return memoryStorage.get(key) ?? null;
+  }
+};
+
+const safeSetItem = (key: string, value: string): void => {
+  memoryStorage.set(key, value);
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage errors in restricted iframe environments
+  }
+};
+
+const generateId = (): string => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
 export const storageService = {
   getAdmissions: (): Admission[] => {
-    const data = localStorage.getItem(STORAGE_KEYS.ADMISSIONS);
+    const data = safeGetItem(STORAGE_KEYS.ADMISSIONS);
     if (!data) return [];
-    
-    const admissions: Admission[] = JSON.parse(data);
+
+    let admissions: Admission[] = [];
+    try {
+      const parsed = JSON.parse(data);
+      admissions = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+
     const now = Date.now();
 
     // Prune logic: only keep admissions newer than 48 hours
@@ -25,19 +58,20 @@ export const storageService = {
   },
 
   saveAdmissions: (admissions: Admission[]) => {
-    localStorage.setItem(STORAGE_KEYS.ADMISSIONS, JSON.stringify(admissions));
+    safeSetItem(STORAGE_KEYS.ADMISSIONS, JSON.stringify(admissions));
   },
 
   getNextCTUIndex: (): number => {
-    const index = localStorage.getItem(STORAGE_KEYS.NEXT_CTU_INDEX);
-    return index ? parseInt(index, 10) : 0;
+    const index = safeGetItem(STORAGE_KEYS.NEXT_CTU_INDEX);
+    const parsed = index ? parseInt(index, 10) : 0;
+    return Number.isFinite(parsed) && parsed >= 0 && parsed < CTU_ORDER.length ? parsed : 0;
   },
 
   setNextCTUIndex: (index: number) => {
-    localStorage.setItem(STORAGE_KEYS.NEXT_CTU_INDEX, index.toString());
+    safeSetItem(STORAGE_KEYS.NEXT_CTU_INDEX, index.toString());
   },
 
-  addAdmission: (mrn: string, reason: string): { admission: Admission; error?: string } => {
+  addAdmission: (mrn: string, reason: string, manualCTU?: CTUTeam): { admission: Admission; error?: string } => {
     // Note: getAdmissions() here will also prune old data before checking for unique MRN
     const admissions = storageService.getAdmissions();
     
@@ -47,10 +81,10 @@ export const storageService = {
     }
 
     const nextIndex = storageService.getNextCTUIndex();
-    const assignedTeam = CTU_ORDER[nextIndex];
+    const assignedTeam = manualCTU || CTU_ORDER[nextIndex];
     
     const newAdmission: Admission = {
-      id: crypto.randomUUID(),
+      id: generateId(),
       mrn,
       reason,
       assignedCTU: assignedTeam,
@@ -60,9 +94,11 @@ export const storageService = {
     const updatedAdmissions = [newAdmission, ...admissions];
     storageService.saveAdmissions(updatedAdmissions);
     
-    // Update round-robin index
-    const nextRoundIndex = (nextIndex + 1) % CTU_ORDER.length;
-    storageService.setNextCTUIndex(nextRoundIndex);
+    // Update round-robin index only when auto-assigned
+    if (!manualCTU) {
+      const nextRoundIndex = (nextIndex + 1) % CTU_ORDER.length;
+      storageService.setNextCTUIndex(nextRoundIndex);
+    }
 
     return { admission: newAdmission };
   }

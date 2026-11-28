@@ -86,7 +86,13 @@ const HomeView: React.FC<HomeViewProps> = ({ onNavigate }) => {
             alt="Institution Logo" 
             className="h-24 w-auto object-contain sm:h-32"
             onError={(e) => {
-              (e.target as HTMLImageElement).src = "https://upload.wikimedia.org/wikipedia/en/5/53/King_Saud_Medical_City_Logo.png";
+              const img = e.currentTarget;
+              if (!img.dataset.fallbackAttempted) {
+                img.dataset.fallbackAttempted = "true";
+                img.src = "https://upload.wikimedia.org/wikipedia/en/5/53/King_Saud_Medical_City_Logo.png";
+              } else {
+                img.style.display = "none";
+              }
             }}
          />
       </div>
