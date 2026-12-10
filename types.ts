@@ -7,11 +7,14 @@ export enum CTUTeam {
   E = 'CTU-E'
 }
 
+export type AdmissionClassification = 'CTU' | 'CDU';
+
 export interface Admission {
   id: string;
   mrn: string;
   reason: string;
-  assignedCTU: CTUTeam;
+  assignedCTU: CTUTeam | 'CDU';
+  admissionType?: AdmissionClassification;
   createdAt: string;
   isSafetyAdmission?: boolean;
 }

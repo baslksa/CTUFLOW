@@ -45,22 +45,35 @@ const AdmissionsTableView: React.FC = () => {
     loadAdmissions();
   }, []);
 
+  const isCduRecord = (admission: Admission) =>
+    admission.admissionType === 'CDU' || admission.assignedCTU === 'CDU';
+
+  const ctuAdmissions = useMemo(
+    () => admissions.filter(a => !isCduRecord(a)),
+    [admissions]
+  );
+
+  const cduAdmissions = useMemo(
+    () => admissions.filter(a => isCduRecord(a)),
+    [admissions]
+  );
+
   const stats = useMemo(() => {
     const counts = CTU_ORDER.reduce((acc, team) => {
-      acc[team] = admissions.filter(a => a.assignedCTU === team).length;
+      acc[team] = ctuAdmissions.filter(a => a.assignedCTU === team).length;
       return acc;
     }, {} as Record<CTUTeam, number>);
     
     return {
-      total: admissions.length,
+      total: ctuAdmissions.length,
       ...counts
     };
-  }, [admissions]);
+  }, [ctuAdmissions]);
 
   const filteredAdmissions = useMemo(() => {
-    if (filter === 'All') return admissions;
-    return admissions.filter(a => a.assignedCTU === filter);
-  }, [admissions, filter]);
+    if (filter === 'All') return ctuAdmissions;
+    return ctuAdmissions.filter(a => a.assignedCTU === filter);
+  }, [ctuAdmissions, filter]);
 
   const formatDate = (value: any) => {
     if (!value) return '-';
@@ -83,13 +96,14 @@ const AdmissionsTableView: React.FC = () => {
     });
   };
 
-  const getTeamColorClasses = (team: CTUTeam) => {
+  const getTeamColorClasses = (team: CTUTeam | 'CDU') => {
     switch (team) {
       case CTUTeam.A: return 'bg-blue-50 text-blue-600 border-blue-100';
       case CTUTeam.B: return 'bg-indigo-50 text-indigo-600 border-indigo-100';
       case CTUTeam.C: return 'bg-emerald-50 text-emerald-600 border-emerald-100';
       case CTUTeam.D: return 'bg-amber-50 text-amber-600 border-amber-100';
       case CTUTeam.E: return 'bg-purple-50 text-purple-600 border-purple-100';
+      case 'CDU': return 'bg-cyan-50 text-teal-700 border-cyan-200';
       default: return 'bg-slate-50 text-slate-600 border-slate-100';
     }
   };
@@ -226,6 +240,101 @@ const AdmissionsTableView: React.FC = () => {
               )}
             </tbody>
           </table>
+        </div>
+      </section>
+
+      {/* Clinical Decision Unit (CDU) Admissions Section */}
+      <section aria-label="CDU Admissions" className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex flex-col">
+            <h3 className="text-xl font-black text-slate-900 tracking-tight">Clinical Decision Unit (CDU)</h3>
+            <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-1">
+              Independent Short-Stay Admissions (Last 48 Hours)
+            </p>
+          </div>
+          <div className="bg-white border border-cyan-200 px-5 py-3 rounded-2xl shadow-sm flex items-center space-x-4 self-start sm:self-auto">
+            <div>
+              <p className="text-[10px] uppercase font-bold text-teal-700 tracking-[0.2em]">CDU Census</p>
+              <p data-testid="cdu-count" className="text-2xl font-black text-slate-900 leading-tight">{cduAdmissions.length}</p>
+            </div>
+            <span className="inline-flex items-center px-3 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider border bg-cyan-50 text-teal-700 border-cyan-200">
+              CDU
+            </span>
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-3xl shadow-xl shadow-slate-200/50 overflow-hidden">
+          <div className="p-6 bg-slate-50/50 border-b border-slate-200 flex items-center justify-between">
+            <div className="flex items-center space-x-3">
+              <div className="w-10 h-10 bg-cyan-600 rounded-xl flex items-center justify-center shadow-lg shadow-cyan-100">
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M2 4v16M2 8h18a2 2 0 012 2v10M2 17h20M6 8v9" />
+                </svg>
+              </div>
+              <div>
+                <h4 className="text-lg font-black text-slate-900">CDU Admissions</h4>
+                <p className="text-xs font-medium text-slate-400">Short-Stay Admission Record</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 text-slate-400 text-[10px] uppercase tracking-[0.2em] font-black">
+                  <th className="px-8 py-4 border-b border-slate-100">MRN</th>
+                  <th className="px-8 py-4 border-b border-slate-100">Indication</th>
+                  <th className="px-8 py-4 border-b border-slate-100 text-center">Unit Assignment</th>
+                  <th className="px-8 py-4 border-b border-slate-100 text-right">Registered</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {cduAdmissions.length > 0 ? (
+                  cduAdmissions.map((admission) => (
+                    <tr key={admission.id} className="hover:bg-slate-50/50 transition-colors group">
+                      <td className="px-8 py-5 whitespace-nowrap">
+                        <div className="font-mono text-sm font-bold text-slate-900">
+                          {admission.mrn}
+                        </div>
+                        {Boolean(admission.isSafetyAdmission) && (
+                          <span className="mt-1 inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-50 text-red-600 border border-red-100">
+                            Safety Admission
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-8 py-5 text-sm font-medium text-slate-600 max-w-md">
+                        <div className="line-clamp-1 group-hover:line-clamp-none transition-all">
+                          {admission.reason}
+                        </div>
+                      </td>
+                      <td className="px-8 py-5 text-center">
+                        <span className={`inline-flex items-center px-3 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider border ${getTeamColorClasses('CDU')}`}>
+                          CDU
+                        </span>
+                      </td>
+                      <td className="px-8 py-5 whitespace-nowrap text-right text-xs font-bold text-slate-400">
+                        {formatDate(admission.createdAt)}
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={4} className="px-8 py-16 text-center">
+                      <div className="flex flex-col items-center justify-center">
+                        <div className="w-14 h-14 bg-cyan-50 rounded-full flex items-center justify-center mb-3">
+                          <svg xmlns="http://www.w3.org/2000/svg" className="h-7 w-7 text-cyan-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M2 4v16M2 8h18a2 2 0 012 2v10M2 17h20M6 8v9" />
+                          </svg>
+                        </div>
+                        <p className="text-slate-400 font-bold tracking-widest uppercase text-[10px]">No Active CDU Admissions</p>
+                        <p className="text-slate-300 text-[10px] mt-1">Records are only kept for 48 hours.</p>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
     </div>

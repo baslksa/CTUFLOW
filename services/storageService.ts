@@ -1,5 +1,5 @@
 
-import { Admission, CTUConsultantsMap, CTUTeam } from '../types';
+import { Admission, AdmissionClassification, CTUConsultantsMap, CTUTeam } from '../types';
 import { STORAGE_KEYS, CTU_ORDER, RETENTION_PERIOD_MS } from '../constants';
 
 const memoryStorage = new Map<string, string>();
@@ -61,6 +61,14 @@ export const storageService = {
     safeSetItem(STORAGE_KEYS.CTU_CONSULTANTS, JSON.stringify(consultants));
   },
 
+  getCduConsultant: (): string => {
+    return safeGetItem(STORAGE_KEYS.CDU_CONSULTANT) ?? '';
+  },
+
+  saveCduConsultant: (consultant: string): void => {
+    safeSetItem(STORAGE_KEYS.CDU_CONSULTANT, consultant);
+  },
+
   getAdmissions: (): Admission[] => {
     const data = safeGetItem(STORAGE_KEYS.ADMISSIONS);
     if (!data) return [];
@@ -107,7 +115,8 @@ export const storageService = {
     mrn: string,
     reason: string,
     manualCTU?: CTUTeam,
-    isSafetyAdmission: boolean = false
+    isSafetyAdmission: boolean = false,
+    admissionType: AdmissionClassification = 'CTU'
   ): { admission: Admission; error?: string } => {
     // Note: getAdmissions() here will also prune old data before checking for unique MRN
     const admissions = storageService.getAdmissions();
@@ -117,14 +126,16 @@ export const storageService = {
       return { admission: {} as Admission, error: 'Patient with this MRN already exists in current 48h cycle.' };
     }
 
-    const nextIndex = storageService.getNextCTUIndex();
-    const assignedTeam = manualCTU || CTU_ORDER[nextIndex];
+    const isCdu = admissionType === 'CDU';
+    const nextIndex = isCdu ? 0 : storageService.getNextCTUIndex();
+    const assignedTeam = isCdu ? 'CDU' : (manualCTU || CTU_ORDER[nextIndex]);
     
     const newAdmission: Admission = {
       id: generateId(),
       mrn,
       reason,
       assignedCTU: assignedTeam,
+      admissionType: isCdu ? 'CDU' : 'CTU',
       createdAt: new Date().toISOString(),
       isSafetyAdmission: Boolean(isSafetyAdmission),
     };
@@ -132,8 +143,8 @@ export const storageService = {
     const updatedAdmissions = [newAdmission, ...admissions];
     storageService.saveAdmissions(updatedAdmissions);
     
-    // Update round-robin index only when auto-assigned
-    if (!manualCTU) {
+    // Update round-robin index only when auto-assigned to a CTU team
+    if (!isCdu && !manualCTU) {
       const nextRoundIndex = (nextIndex + 1) % CTU_ORDER.length;
       storageService.setNextCTUIndex(nextRoundIndex);
     }

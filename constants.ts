@@ -12,7 +12,8 @@ export const CTU_ORDER: CTUTeam[] = [
 export const STORAGE_KEYS = {
   ADMISSIONS: 'ctu_admissions_data',
   NEXT_CTU_INDEX: 'ctu_next_assignment_index',
-  CTU_CONSULTANTS: 'ctu_consultants_assignments'
+  CTU_CONSULTANTS: 'ctu_consultants_assignments',
+  CDU_CONSULTANT: 'cdu_consultant_assignment'
 };
 
 export const CTU_CONSULTANTS: string[] = [
