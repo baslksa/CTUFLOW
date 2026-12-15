@@ -14,7 +14,7 @@ import {
   isValidUserRole
 } from '../services/authService';
 import { isSupabaseConfigured, supabaseConfigError } from '../services/supabase';
-import type { DbTeamCode, ProfileRow, UserRole } from '../types';
+import type { DbTeamCode, ProfileRow, UserRole, VerifyAuthorizationResult } from '../types';
 
 export type AccountStatus =
   | 'loading'
@@ -42,6 +42,7 @@ export interface AuthContextValue {
   setPendingVerificationEmail: (email: string | null) => void;
   clearPasswordRecovery: () => void;
   refreshAuthorization: () => Promise<void>;
+  verifyAuthorizationBeforeAction: () => Promise<VerifyAuthorizationResult>;
   signOut: () => Promise<void>;
 }
 
@@ -242,6 +243,127 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [clearAuthorizationState, isPasswordRecovery, resolveAuthorization]);
 
+  const verifyAuthorizationBeforeAction = useCallback(async (): Promise<VerifyAuthorizationResult> => {
+    if (!isSupabaseConfigured) {
+      clearAuthorizationState();
+      setAccountStatus('config_unavailable');
+      const msg = supabaseConfigError ?? 'Supabase service is unavailable.';
+      setErrorMessage(msg);
+      return { authorized: false, role: null, team: null, error: msg };
+    }
+
+    try {
+      const latestSession = await authService.getSession();
+      sessionRef.current = latestSession;
+      currentUserIdRef.current = latestSession?.user?.id ?? null;
+      setSession(latestSession);
+      setUser(latestSession?.user ?? null);
+
+      if (!latestSession?.user) {
+        clearAuthorizationState();
+        setAccountStatus('signed_out');
+        return {
+          authorized: false,
+          role: null,
+          team: null,
+          error: 'Your session has expired. Please sign in again.'
+        };
+      }
+
+      if (!isEmailVerified(latestSession.user)) {
+        clearAuthorizationState();
+        setAccountStatus('email_unverified');
+        return {
+          authorized: false,
+          role: null,
+          team: null,
+          error: 'Email verification is required before performing clinical actions.'
+        };
+      }
+
+      const snapshot = await authService.fetchAuthorizationSnapshot(latestSession.user.id);
+      const fetchedProfile = snapshot.profile;
+
+      if (!fetchedProfile) {
+        clearAuthorizationState();
+        setAccountStatus('missing_profile');
+        return {
+          authorized: false,
+          role: null,
+          team: null,
+          error: 'Account profile could not be verified.'
+        };
+      }
+
+      setProfile(fetchedProfile);
+
+      if (fetchedProfile.approval_status === 'pending') {
+        setAuthorizedRole(null);
+        setAuthorizedTeam(null);
+        setAccountStatus('pending_approval');
+        return {
+          authorized: false,
+          role: null,
+          team: null,
+          error: 'Account is pending administrator approval.'
+        };
+      }
+
+      if (fetchedProfile.approval_status === 'rejected') {
+        setAuthorizedRole(null);
+        setAuthorizedTeam(null);
+        setAccountStatus('rejected');
+        return {
+          authorized: false,
+          role: null,
+          team: null,
+          error: 'Account registration was declined.'
+        };
+      }
+
+      if (fetchedProfile.approval_status === 'suspended' || !fetchedProfile.is_active) {
+        setAuthorizedRole(null);
+        setAuthorizedTeam(null);
+        setAccountStatus('suspended');
+        return {
+          authorized: false,
+          role: null,
+          team: null,
+          error: 'Account is suspended or inactive.'
+        };
+      }
+
+      if (
+        fetchedProfile.approval_status === 'approved' &&
+        fetchedProfile.is_active &&
+        isValidUserRole(snapshot.authorizedRole) &&
+        snapshot.authorizedRole === fetchedProfile.role
+      ) {
+        const nextTeam =
+          snapshot.authorizedRole === 'consultant' ? snapshot.authorizedTeam : null;
+        setAuthorizedRole(snapshot.authorizedRole);
+        setAuthorizedTeam(nextTeam);
+        setAccountStatus('approved_active');
+        return {
+          authorized: true,
+          role: snapshot.authorizedRole,
+          team: nextTeam
+        };
+      }
+
+      setAuthorizedRole(null);
+      setAuthorizedTeam(null);
+      setAccountStatus('service_error');
+      const mismatchMsg = 'Unable to verify account authorization with the database.';
+      setErrorMessage(mismatchMsg);
+      return { authorized: false, role: null, team: null, error: mismatchMsg };
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to verify connection to Supabase.';
+      return { authorized: false, role: null, team: null, error: msg };
+    }
+  }, [clearAuthorizationState]);
+
   const signOut = useCallback(async () => {
     authRequestIdRef.current += 1;
     currentUserIdRef.current = null;
@@ -404,6 +526,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setPendingVerificationEmail,
       clearPasswordRecovery,
       refreshAuthorization,
+      verifyAuthorizationBeforeAction,
       signOut
     }),
     [
@@ -418,6 +541,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pendingVerificationEmail,
       clearPasswordRecovery,
       refreshAuthorization,
+      verifyAuthorizationBeforeAction,
       signOut
     ]
   );

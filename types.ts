@@ -233,6 +233,27 @@ export type AdmissionReportResponse = {
   teams: AdmissionReportTeamEntry[];
 };
 
+export type ClinicalRosterEntry = {
+  team: CTUTeam | 'CDU';
+  dbTeam: DbTeamCode;
+  consultantName: string | null;
+  consultantUserId: string | null;
+  updatedAt: string;
+};
+
+export type RotationStateSnapshot = {
+  nextTeam: CTUTeam;
+  nextCtuIndex: number;
+  updatedAt: string;
+};
+
+export type VerifyAuthorizationResult = {
+  authorized: boolean;
+  role: UserRole | null;
+  team: DbTeamCode | null;
+  error?: string;
+};
+
 export type Database = {
   public: {
     Tables: {
