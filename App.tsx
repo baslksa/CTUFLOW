@@ -1,18 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import AccountStatusGate from './components/AccountStatusGate';
 import AddPatientView from './components/AddPatientView';
+import AdminDashboardView from './components/AdminDashboardView';
 import AdmissionsTableView from './components/AdmissionsTableView';
 import HomeView from './components/HomeView';
 import Layout from './components/Layout';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ClinicalProvider } from './contexts/ClinicalContext';
+import { isAdminRole } from './services/adminService';
 import { formatRoleLabel } from './services/authService';
 import { ViewState } from './types';
 
 const ClinicalWorkspace: React.FC<{
   currentView: ViewState;
   onNavigate: (view: ViewState) => void;
-}> = ({ currentView, onNavigate }) => {
+  canAccessAdmin: boolean;
+}> = ({ currentView, onNavigate, canAccessAdmin }) => {
   switch (currentView) {
     case 'HOME':
       return <HomeView onNavigate={onNavigate} />;
@@ -20,6 +23,8 @@ const ClinicalWorkspace: React.FC<{
       return <AddPatientView />;
     case 'VIEW_ADMISSIONS':
       return <AdmissionsTableView />;
+    case 'ADMIN_DASHBOARD':
+      return canAccessAdmin ? <AdminDashboardView /> : <HomeView onNavigate={onNavigate} />;
     default:
       return <HomeView onNavigate={onNavigate} />;
   }
@@ -30,26 +35,36 @@ const AppShell: React.FC = () => {
   const [currentView, setCurrentView] = useState<ViewState>('HOME');
 
   const isApproved = accountStatus === 'approved_active';
+  const canAccessAdmin = isApproved && isAdminRole(authorizedRole);
 
-  // Reset navigation back to HOME whenever account signs out or identity changes
+  // Reset navigation back to HOME whenever account signs out, identity changes, or admin role is lost
   useEffect(() => {
     if (!isApproved) {
       setCurrentView('HOME');
+      return;
     }
-  }, [isApproved, user?.id]);
+    if (currentView === 'ADMIN_DASHBOARD' && !canAccessAdmin) {
+      setCurrentView('HOME');
+    }
+  }, [canAccessAdmin, currentView, isApproved, user?.id]);
 
   return (
     <Layout
       currentView={currentView}
       onNavigate={isApproved ? setCurrentView : undefined}
       showBackToMenu={isApproved}
+      onOpenAdminDashboard={canAccessAdmin ? () => setCurrentView('ADMIN_DASHBOARD') : undefined}
       userName={isApproved ? profile?.full_name ?? user?.email ?? null : null}
       roleLabel={isApproved ? formatRoleLabel(authorizedRole) : null}
       onSignOut={isApproved ? () => void signOut() : undefined}
     >
       <AccountStatusGate>
         <ClinicalProvider>
-          <ClinicalWorkspace currentView={currentView} onNavigate={setCurrentView} />
+          <ClinicalWorkspace
+            currentView={currentView}
+            onNavigate={setCurrentView}
+            canAccessAdmin={canAccessAdmin}
+          />
         </ClinicalProvider>
       </AccountStatusGate>
     </Layout>

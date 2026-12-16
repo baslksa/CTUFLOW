@@ -23,7 +23,14 @@ export interface Admission {
 
 export type CTUConsultantsMap = Record<CTUTeam, string>;
 
-export type ViewState = 'HOME' | 'ADD_PATIENT' | 'VIEW_ADMISSIONS';
+export type ViewState = 'HOME' | 'ADD_PATIENT' | 'VIEW_ADMISSIONS' | 'ADMIN_DASHBOARD';
+
+export type AdminTab =
+  | 'approvals'
+  | 'accounts'
+  | 'rotation'
+  | 'reports'
+  | 'audit_logs';
 
 // ============================================================================
 // Phase 6 Supabase Domain, Schema & RPC Contracts

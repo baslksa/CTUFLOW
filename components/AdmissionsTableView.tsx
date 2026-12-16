@@ -2,7 +2,9 @@ import React, { useMemo, useState } from 'react';
 import { CTU_ORDER, mapDbTeamToFrontend } from '../constants';
 import { useAuth } from '../contexts/AuthContext';
 import { useClinical } from '../contexts/ClinicalContext';
+import { isAdminRole } from '../services/adminService';
 import { Admission, CTUTeam } from '../types';
+import CorrectAdmissionModal from './CorrectAdmissionModal';
 
 const AdmissionsTableView: React.FC = () => {
   const { authorizedRole, authorizedTeam } = useAuth();
@@ -15,8 +17,11 @@ const AdmissionsTableView: React.FC = () => {
   } = useClinical();
 
   const [filter, setFilter] = useState<string>('All');
+  const [editingAdmission, setEditingAdmission] = useState<Admission | null>(null);
+  const [correctionSuccess, setCorrectionSuccess] = useState<string | null>(null);
 
   const isConsultant = authorizedRole === 'consultant';
+  const isAdmin = isAdminRole(authorizedRole);
   const consultantFrontendTeam = authorizedTeam ? mapDbTeamToFrontend(authorizedTeam) : null;
 
   const isCduRecord = (admission: Admission) =>
@@ -137,6 +142,19 @@ const AdmissionsTableView: React.FC = () => {
 
   return (
     <div className="space-y-10">
+      {correctionSuccess && (
+        <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between gap-3">
+          <p className="text-sm font-bold text-emerald-900">{correctionSuccess}</p>
+          <button
+            type="button"
+            onClick={() => setCorrectionSuccess(null)}
+            className="text-xs font-black uppercase tracking-wider text-emerald-700 hover:text-emerald-900"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {!isConsultant && (
         <section>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
@@ -277,6 +295,9 @@ const AdmissionsTableView: React.FC = () => {
                   <th className="px-8 py-4 border-b border-slate-100">Indication</th>
                   <th className="px-8 py-4 border-b border-slate-100 text-center">Unit Assignment</th>
                   <th className="px-8 py-4 border-b border-slate-100 text-right">Registered</th>
+                  {isAdmin && (
+                    <th className="px-6 py-4 border-b border-slate-100 text-right">Actions</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -322,11 +343,25 @@ const AdmissionsTableView: React.FC = () => {
                       <td className="px-8 py-5 whitespace-nowrap text-right text-xs font-bold text-slate-400">
                         {formatDate(admission.createdAt)}
                       </td>
+                      {isAdmin && (
+                        <td className="px-6 py-5 whitespace-nowrap text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCorrectionSuccess(null);
+                              setEditingAdmission(admission);
+                            }}
+                            className="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider bg-slate-100 hover:bg-slate-900 text-slate-700 hover:text-white transition-colors"
+                          >
+                            Correct
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={4} className="px-8 py-24 text-center">
+                    <td colSpan={isAdmin ? 5 : 4} className="px-8 py-24 text-center">
                       <div className="flex flex-col items-center justify-center">
                         <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center mb-4">
                           <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8 text-slate-200" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -410,6 +445,9 @@ const AdmissionsTableView: React.FC = () => {
                     <th className="px-8 py-4 border-b border-slate-100">Indication</th>
                     <th className="px-8 py-4 border-b border-slate-100 text-center">Unit Assignment</th>
                     <th className="px-8 py-4 border-b border-slate-100 text-right">Registered</th>
+                    {isAdmin && (
+                      <th className="px-6 py-4 border-b border-slate-100 text-right">Actions</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -455,11 +493,25 @@ const AdmissionsTableView: React.FC = () => {
                         <td className="px-8 py-5 whitespace-nowrap text-right text-xs font-bold text-slate-400">
                           {formatDate(admission.createdAt)}
                         </td>
+                        {isAdmin && (
+                          <td className="px-6 py-5 whitespace-nowrap text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCorrectionSuccess(null);
+                                setEditingAdmission(admission);
+                              }}
+                              className="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider bg-slate-100 hover:bg-slate-900 text-slate-700 hover:text-white transition-colors"
+                            >
+                              Correct
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     ))
                   ) : (
                     <tr>
-                      <td colSpan={4} className="px-8 py-16 text-center">
+                      <td colSpan={isAdmin ? 5 : 4} className="px-8 py-16 text-center">
                         <div className="flex flex-col items-center justify-center">
                           <div className="w-14 h-14 bg-cyan-50 rounded-full flex items-center justify-center mb-3">
                             <svg xmlns="http://www.w3.org/2000/svg" className="h-7 w-7 text-cyan-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -481,6 +533,17 @@ const AdmissionsTableView: React.FC = () => {
             </div>
           </div>
         </section>
+      )}
+
+      {isAdmin && (
+        <CorrectAdmissionModal
+          admission={editingAdmission}
+          onClose={() => setEditingAdmission(null)}
+          onCorrected={(msg) => {
+            setEditingAdmission(null);
+            setCorrectionSuccess(msg);
+          }}
+        />
       )}
     </div>
   );

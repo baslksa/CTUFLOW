@@ -10,6 +10,7 @@ interface LayoutProps {
   roleLabel?: string | null;
   onSignOut?: () => void;
   showBackToMenu?: boolean;
+  onOpenAdminDashboard?: () => void;
 }
 
 const Layout: React.FC<LayoutProps> = ({
@@ -19,7 +20,8 @@ const Layout: React.FC<LayoutProps> = ({
   userName,
   roleLabel,
   onSignOut,
-  showBackToMenu = true
+  showBackToMenu = true,
+  onOpenAdminDashboard
 }) => {
   return (
     <div className="min-h-screen flex flex-col bg-slate-50/50">
@@ -109,7 +111,24 @@ const Layout: React.FC<LayoutProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-2 sm:space-x-3">
+            {onOpenAdminDashboard && (
+              <button
+                type="button"
+                onClick={onOpenAdminDashboard}
+                className={`flex items-center space-x-1.5 px-3.5 py-2 text-xs font-bold uppercase tracking-wider rounded-lg transition-all border shadow-sm ${
+                  currentView === 'ADMIN_DASHBOARD'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 hover:bg-slate-900 text-slate-700 hover:text-white border-slate-200 hover:border-slate-900'
+                }`}
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                </svg>
+                <span>Admin Dashboard</span>
+              </button>
+            )}
+
             {showBackToMenu && currentView !== 'HOME' && onNavigate && (
               <button
                 type="button"
