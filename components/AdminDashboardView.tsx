@@ -14,6 +14,17 @@ import {
 } from '../services/adminService';
 import { formatRoleLabel } from '../services/authService';
 import {
+  RIYADH_TIMEZONE,
+  buildReportCsvContent,
+  buildReportCsvFilename,
+  computeTeamGrandTotals,
+  generateAdmissionReportExcelBuffer,
+  getReportPresetDateRange,
+  normalizeReportTeams,
+  triggerBrowserFileDownload,
+  validateReportDateRange
+} from '../services/reportService';
+import {
   CTUTeam,
   type AdminTab,
   type AdmissionReportResponse,
@@ -22,21 +33,10 @@ import {
   type DbTeamCode,
   type ProfileRow,
   type RegistrationRequestRow,
+  type ReportPeriodPreset,
   type SelfRegistrationRole,
   type UserRole
 } from '../types';
-
-const RIYADH_TIMEZONE = 'Asia/Riyadh';
-
-const getRiyadhDateString = (offsetDays: number = 0): string => {
-  const target = new Date(Date.now() + offsetDays * 24 * 60 * 60 * 1000);
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: RIYADH_TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  }).format(target);
-};
 
 const formatRiyadhTimestamp = (value: string | null | undefined): string => {
   if (!value) return '-';
@@ -50,12 +50,6 @@ const formatRiyadhTimestamp = (value: string | null | undefined): string => {
     hour: '2-digit',
     minute: '2-digit'
   });
-};
-
-const sanitizeCsvCell = (raw: string | number | boolean | null | undefined): string => {
-  const str = raw === null || raw === undefined ? '' : String(raw);
-  const formulaSafe = /^[=+\-@]/.test(str) ? `'${str}` : str;
-  return `"${formulaSafe.replace(/"/g, '""')}"`;
 };
 
 const TEAM_DROPDOWN_OPTIONS: Array<{ value: DbTeamCode; label: string }> = [
@@ -89,7 +83,7 @@ const TABS: Array<{ id: AdminTab; label: string }> = [
 ];
 
 const AdminDashboardView: React.FC = () => {
-  const { user, authorizedRole, verifyAuthorizationBeforeAction } = useAuth();
+  const { user, profile, authorizedRole, verifyAuthorizationBeforeAction } = useAuth();
   const {
     roster,
     rosterError,
@@ -141,11 +135,16 @@ const AdminDashboardView: React.FC = () => {
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [submittingReset, setSubmittingReset] = useState(false);
 
-  // Reports state
-  const [reportPreset, setReportPreset] = useState<'weekly' | 'monthly' | 'custom'>('weekly');
-  const [reportStartDate, setReportStartDate] = useState<string>(() => getRiyadhDateString(-6));
-  const [reportEndDate, setReportEndDate] = useState<string>(() => getRiyadhDateString(0));
+  // Reports state (Sunday–Saturday calendar weeks in Asia/Riyadh)
+  const [reportPreset, setReportPreset] = useState<ReportPeriodPreset>('this_week');
+  const [reportStartDate, setReportStartDate] = useState<string>(
+    () => getReportPresetDateRange('this_week').startDate
+  );
+  const [reportEndDate, setReportEndDate] = useState<string>(
+    () => getReportPresetDateRange('this_week').endDate
+  );
   const [loadingReport, setLoadingReport] = useState<boolean>(false);
+  const [exportingExcel, setExportingExcel] = useState<boolean>(false);
 
   // Audit logs UI state
   const [auditFilter, setAuditFilter] = useState('');
@@ -177,6 +176,7 @@ const AdminDashboardView: React.FC = () => {
     setExpandedAuditId(null);
     setLoadingAdminData(false);
     setLoadingReport(false);
+    setExportingExcel(false);
   }, []);
 
   const loadAdminOverviewData = useCallback(async () => {
@@ -279,10 +279,35 @@ const AdminDashboardView: React.FC = () => {
     return map;
   }, [roster]);
 
+  const dateValidationError = useMemo(
+    () => validateReportDateRange(reportStartDate, reportEndDate),
+    [reportStartDate, reportEndDate]
+  );
+
+  const reportMatchesSelection = Boolean(
+    report && report.start_date === reportStartDate && report.end_date === reportEndDate
+  );
+
+  const canExportReport = Boolean(
+    isAdmin &&
+      identityKey &&
+      report &&
+      !loadingReport &&
+      !exportingExcel &&
+      !dateValidationError &&
+      reportMatchesSelection
+  );
+
   const runReport = useCallback(
     async (startDate: string, endDate: string) => {
       const startIdentity = identityRef.current;
       if (!startIdentity) return;
+
+      const validationMsg = validateReportDateRange(startDate, endDate);
+      if (validationMsg) {
+        setActionError(validationMsg);
+        return;
+      }
 
       const reportSeq = ++reportSeqRef.current;
       setLoadingReport(true);
@@ -292,6 +317,7 @@ const AdminDashboardView: React.FC = () => {
         const authCheck = await verifyAuthorizationBeforeAction();
         if (reportSeq !== reportSeqRef.current || identityRef.current !== startIdentity) return;
         if (!authCheck.authorized || !isAdminRole(authCheck.role)) {
+          setReport(null);
           setActionError(authCheck.error ?? 'Administrator privileges required for reports.');
           return;
         }
@@ -312,12 +338,27 @@ const AdminDashboardView: React.FC = () => {
     [verifyAuthorizationBeforeAction]
   );
 
-  // Auto-load initial weekly report when opening Reports tab for the first time
+  // Auto-load initial report when opening Reports tab for the first time
   useEffect(() => {
-    if (activeTab === 'reports' && !report && !loadingReport && identityKey) {
+    if (
+      activeTab === 'reports' &&
+      !report &&
+      !loadingReport &&
+      !dateValidationError &&
+      identityKey
+    ) {
       void runReport(reportStartDate, reportEndDate);
     }
-  }, [activeTab, identityKey, loadingReport, report, reportEndDate, reportStartDate, runReport]);
+  }, [
+    activeTab,
+    dateValidationError,
+    identityKey,
+    loadingReport,
+    report,
+    reportEndDate,
+    reportStartDate,
+    runReport
+  ]);
 
   if (!isAdmin) {
     return (
@@ -533,74 +574,100 @@ const AdminDashboardView: React.FC = () => {
     }
   };
 
-  // --- Reports Presets & CSV Export ---
-  const applyReportPreset = (preset: 'weekly' | 'monthly') => {
+  // --- Reports Presets & Exports ---
+  const applyReportPreset = (preset: ReportPeriodPreset) => {
+    clearFeedbackBanners();
     setReportPreset(preset);
-    const start = preset === 'weekly' ? getRiyadhDateString(-6) : getRiyadhDateString(-29);
-    const end = getRiyadhDateString(0);
-    setReportStartDate(start);
-    setReportEndDate(end);
-    void runReport(start, end);
+    if (preset === 'custom') {
+      return;
+    }
+    const { startDate, endDate } = getReportPresetDateRange(preset);
+    setReportStartDate(startDate);
+    setReportEndDate(endDate);
+    void runReport(startDate, endDate);
   };
 
   const normalizedReportTeams: AdmissionReportTeamEntry[] = useMemo(() => {
     if (!report) return [];
-    const byTeam = new Map<string, AdmissionReportTeamEntry>();
-    for (const entry of report.teams ?? []) {
-      byTeam.set(entry.team, entry);
-    }
-    return DB_TEAM_CODES.map((code) => {
-      const found = byTeam.get(code);
-      return (
-        found ?? {
-          team: code,
-          total_admissions: 0,
-          routine_ctu_admissions: 0,
-          safety_admissions: 0,
-          readmissions: 0
-        }
-      );
-    });
+    return normalizeReportTeams(report);
   }, [report]);
 
-  const handleExportCsv = () => {
-    if (!report) return;
+  const reportGrandTotals = useMemo(
+    () => computeTeamGrandTotals(normalizedReportTeams),
+    [normalizedReportTeams]
+  );
 
-    const rows: Array<Array<string | number>> = [
-      ['CTUFLOW Admission Report'],
-      ['Start Date', report.start_date],
-      ['End Date', report.end_date],
-      ['Timezone', report.timezone || RIYADH_TIMEZONE],
-      ['Generated At', formatRiyadhTimestamp(report.generated_at)],
-      [],
-      ['Summary Metric', 'Count'],
-      ['Total Admissions', report.summary.total_admissions],
-      ['CTU Admissions', report.summary.ctu_admissions],
-      ['CDU Admissions', report.summary.cdu_admissions],
-      ['Routine CTU Admissions', report.summary.routine_ctu_admissions],
-      ['Safety Admissions', report.summary.safety_admissions],
-      ['Manual Readmissions', report.summary.readmissions],
-      [],
-      ['Unit', 'Total Admissions', 'Routine CTU Admissions', 'Safety Admissions', 'Manual Readmissions'],
-      ...normalizedReportTeams.map((entry) => [
-        mapDbTeamToFrontend(entry.team),
-        entry.total_admissions,
-        entry.routine_ctu_admissions,
-        entry.safety_admissions,
-        entry.readmissions
-      ])
-    ];
+  const generatedByLabel = profile?.full_name ?? user?.email ?? 'Administrator';
 
-    const csvContent = rows.map((row) => row.map(sanitizeCsvCell).join(',')).join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `ctuflow-admission-report-${report.start_date}-to-${report.end_date}.csv`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    URL.revokeObjectURL(url);
+  const handleExportCsv = async () => {
+    if (!canExportReport || !report) return;
+    const startIdentity = identityRef.current;
+    clearFeedbackBanners();
+
+    try {
+      const authCheck = await verifyAuthorizationBeforeAction();
+      if (identityRef.current !== startIdentity) return;
+      if (!authCheck.authorized || !isAdminRole(authCheck.role)) {
+        setActionError(authCheck.error ?? 'Administrator privileges required to export reports.');
+        return;
+      }
+
+      const csvContent = buildReportCsvContent({
+        report,
+        authorizedRole: authCheck.role,
+        selectedStartDate: reportStartDate,
+        selectedEndDate: reportEndDate,
+        generatedBy: generatedByLabel
+      });
+
+      triggerBrowserFileDownload(
+        csvContent,
+        'text/csv;charset=utf-8;',
+        buildReportCsvFilename(report.start_date, report.end_date)
+      );
+    } catch (err) {
+      if (identityRef.current !== startIdentity) return;
+      setActionError(err instanceof Error ? err.message : 'Unable to export CSV report.');
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (!canExportReport || !report) return;
+    const startIdentity = identityRef.current;
+    clearFeedbackBanners();
+    setExportingExcel(true);
+
+    try {
+      const authCheck = await verifyAuthorizationBeforeAction();
+      if (identityRef.current !== startIdentity) return;
+      if (!authCheck.authorized || !isAdminRole(authCheck.role)) {
+        setActionError(authCheck.error ?? 'Administrator privileges required to export Excel reports.');
+        return;
+      }
+
+      const { buffer, filename } = await generateAdmissionReportExcelBuffer({
+        report,
+        authorizedRole: authCheck.role,
+        selectedStartDate: reportStartDate,
+        selectedEndDate: reportEndDate,
+        generatedBy: generatedByLabel
+      });
+
+      if (identityRef.current !== startIdentity) return;
+
+      triggerBrowserFileDownload(
+        buffer,
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        filename
+      );
+    } catch (err) {
+      if (identityRef.current !== startIdentity) return;
+      setActionError(err instanceof Error ? err.message : 'Unable to export Excel workbook.');
+    } finally {
+      if (identityRef.current === startIdentity) {
+        setExportingExcel(false);
+      }
+    }
   };
 
   // --- Filtered Lists ---
@@ -1307,42 +1374,50 @@ const AdminDashboardView: React.FC = () => {
       {activeTab === 'reports' && (
         <section className="space-y-6">
           <div className="bg-white border border-slate-200 rounded-3xl shadow-sm p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div>
                 <h3 className="text-lg font-black text-slate-900">Admission Reports</h3>
                 <p className="text-xs text-slate-500 mt-1">
-                  All report dates are evaluated in <span className="font-bold text-slate-700">Asia/Riyadh</span> timezone.
+                  Evaluated in <span className="font-bold text-slate-700">Asia/Riyadh</span> timezone. Calendar weeks run Sunday to Saturday.
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => applyReportPreset('weekly')}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider border transition-colors ${
-                    reportPreset === 'weekly'
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-50 text-slate-700 border-slate-200'
-                  }`}
-                >
-                  Weekly (7d)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyReportPreset('monthly')}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider border transition-colors ${
-                    reportPreset === 'monthly'
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-50 text-slate-700 border-slate-200'
-                  }`}
-                >
-                  Monthly (30d)
-                </button>
+                {(
+                  [
+                    { id: 'this_week', label: 'This Week' },
+                    { id: 'last_week', label: 'Last Week' },
+                    { id: 'this_month', label: 'This Month' },
+                    { id: 'last_month', label: 'Last Month' },
+                    { id: 'custom', label: 'Custom Date Range' }
+                  ] as Array<{ id: ReportPeriodPreset; label: string }>
+                ).map((presetOpt) => (
+                  <button
+                    key={presetOpt.id}
+                    type="button"
+                    disabled={loadingReport || exportingExcel}
+                    onClick={() => applyReportPreset(presetOpt.id)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider border transition-colors disabled:opacity-50 ${
+                      reportPreset === presetOpt.id
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    {presetOpt.label}
+                  </button>
+                ))}
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-              <div className="space-y-1.5">
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-slate-600">Selected Reporting Period:</span>
+              <span className="font-black text-slate-900">
+                {reportStartDate || '—'} to {reportEndDate || '—'} ({RIYADH_TIMEZONE})
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+              <div className="lg:col-span-3 space-y-1.5">
                 <label htmlFor="report-start" className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 block ml-1">
                   Start Date (Asia/Riyadh)
                 </label>
@@ -1350,7 +1425,9 @@ const AdminDashboardView: React.FC = () => {
                   id="report-start"
                   type="date"
                   value={reportStartDate}
+                  max={reportEndDate || undefined}
                   onChange={(e) => {
+                    clearFeedbackBanners();
                     setReportPreset('custom');
                     setReportStartDate(e.target.value);
                   }}
@@ -1358,7 +1435,7 @@ const AdminDashboardView: React.FC = () => {
                 />
               </div>
 
-              <div className="space-y-1.5">
+              <div className="lg:col-span-3 space-y-1.5">
                 <label htmlFor="report-end" className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 block ml-1">
                   End Date (Asia/Riyadh)
                 </label>
@@ -1366,7 +1443,9 @@ const AdminDashboardView: React.FC = () => {
                   id="report-end"
                   type="date"
                   value={reportEndDate}
+                  min={reportStartDate || undefined}
                   onChange={(e) => {
+                    clearFeedbackBanners();
                     setReportPreset('custom');
                     setReportEndDate(e.target.value);
                   }}
@@ -1374,25 +1453,45 @@ const AdminDashboardView: React.FC = () => {
                 />
               </div>
 
-              <div className="flex gap-2">
+              <div className="lg:col-span-6 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={loadingReport}
+                  disabled={loadingReport || exportingExcel || Boolean(dateValidationError)}
                   onClick={() => void runReport(reportStartDate, reportEndDate)}
-                  className="flex-1 px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
+                  className="flex-1 min-w-[140px] px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
                 >
                   {loadingReport ? 'Generating...' : 'Generate Report'}
                 </button>
                 <button
                   type="button"
-                  disabled={!report || loadingReport}
-                  onClick={handleExportCsv}
-                  className="px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-40"
+                  disabled={!canExportReport}
+                  onClick={() => void handleExportCsv()}
+                  className="px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   Export CSV
                 </button>
+                <button
+                  type="button"
+                  disabled={!canExportReport}
+                  onClick={() => void handleExportExcel()}
+                  className="px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  {exportingExcel ? 'Preparing Excel...' : 'Download Excel (.xlsx)'}
+                </button>
               </div>
             </div>
+
+            {dateValidationError && (
+              <div className="p-3.5 bg-red-50 border border-red-200 rounded-2xl text-xs font-bold text-red-700">
+                {dateValidationError}
+              </div>
+            )}
+
+            {!dateValidationError && report && !reportMatchesSelection && !loadingReport && (
+              <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-2xl text-xs font-semibold text-amber-900">
+                The selected date range ({reportStartDate} to {reportEndDate}) differs from the loaded report ({report.start_date} to {report.end_date}). Click <strong>Generate Report</strong> to load the updated period before exporting.
+              </div>
+            )}
           </div>
 
           {report && (
@@ -1438,7 +1537,7 @@ const AdminDashboardView: React.FC = () => {
                 </div>
                 <div className="bg-white border border-slate-200 p-4 rounded-2xl">
                   <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Manual Readmissions
+                    Readmissions (7d)
                   </p>
                   <p className="text-2xl font-black text-amber-600 mt-1">
                     {report.summary.readmissions}
@@ -1449,7 +1548,7 @@ const AdminDashboardView: React.FC = () => {
               <div className="bg-white border border-slate-200 rounded-3xl shadow-xl shadow-slate-200/40 overflow-hidden">
                 <div className="px-6 py-4 bg-slate-50/60 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                   <span className="font-bold text-slate-700">
-                    Unit Breakdown ({report.start_date} to {report.end_date})
+                    Team Distribution ({report.start_date} to {report.end_date})
                   </span>
                   <span>
                     Timezone: {report.timezone || RIYADH_TIMEZONE} &middot; Generated:{' '}
@@ -1461,11 +1560,11 @@ const AdminDashboardView: React.FC = () => {
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-slate-50 text-slate-400 text-[10px] uppercase tracking-[0.2em] font-black">
-                        <th className="px-6 py-3.5 border-b border-slate-100">Unit</th>
+                        <th className="px-6 py-3.5 border-b border-slate-100">Team</th>
                         <th className="px-6 py-3.5 border-b border-slate-100 text-right">Total</th>
                         <th className="px-6 py-3.5 border-b border-slate-100 text-right">Routine CTU</th>
                         <th className="px-6 py-3.5 border-b border-slate-100 text-right">Safety</th>
-                        <th className="px-6 py-3.5 border-b border-slate-100 text-right">Readmissions</th>
+                        <th className="px-6 py-3.5 border-b border-slate-100 text-right">Readmissions (7d)</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1489,6 +1588,25 @@ const AdminDashboardView: React.FC = () => {
                         </tr>
                       ))}
                     </tbody>
+                    <tfoot>
+                      <tr className="bg-slate-100/80 border-t-2 border-slate-300">
+                        <td className="px-6 py-3.5 text-sm font-black text-slate-900">
+                          Grand Total
+                        </td>
+                        <td className="px-6 py-3.5 text-sm font-black text-slate-900 text-right">
+                          {reportGrandTotals.total_admissions}
+                        </td>
+                        <td className="px-6 py-3.5 text-sm font-black text-slate-800 text-right">
+                          {reportGrandTotals.routine_ctu_admissions}
+                        </td>
+                        <td className="px-6 py-3.5 text-sm font-black text-red-600 text-right">
+                          {reportGrandTotals.safety_admissions}
+                        </td>
+                        <td className="px-6 py-3.5 text-sm font-black text-amber-700 text-right">
+                          {reportGrandTotals.readmissions}
+                        </td>
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
               </div>

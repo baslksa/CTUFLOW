@@ -223,12 +223,20 @@ export type AdmissionReportSummary = {
   readmissions: number;
 };
 
+export type ReportPeriodPreset =
+  | 'this_week'
+  | 'last_week'
+  | 'this_month'
+  | 'last_month'
+  | 'custom';
+
 export type AdmissionReportTeamEntry = {
   team: DbTeamCode;
   total_admissions: number;
   routine_ctu_admissions: number;
   safety_admissions: number;
   readmissions: number;
+  consultant_name?: string | null;
 };
 
 export type AdmissionReportResponse = {
