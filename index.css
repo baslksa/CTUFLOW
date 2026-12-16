@@ -1,0 +1,27 @@
+@import "tailwindcss";
+
+/* Safelist dynamic CTU progress bar fills derived in AdmissionsTableView */
+@source inline("bg-blue-600 bg-indigo-600 bg-emerald-600 bg-amber-600 bg-purple-600");
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@layer base {
+  body {
+    font-family: 'Inter', sans-serif;
+    background-color: #f8fafc;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
