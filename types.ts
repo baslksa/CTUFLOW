@@ -21,8 +21,6 @@ export interface Admission {
   isSafetyAdmission?: boolean;
 }
 
-export type CTUConsultantsMap = Record<CTUTeam, string>;
-
 export type ViewState = 'HOME' | 'ADD_PATIENT' | 'VIEW_ADMISSIONS' | 'ADMIN_DASHBOARD';
 
 export type AdminTab =
