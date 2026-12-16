@@ -133,6 +133,8 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
     authorizedRole,
     accountStatus,
     errorMessage,
+    authLinkError,
+    clearAuthLinkError,
     refreshAuthorization,
     signOut
   } = useAuth();
@@ -146,6 +148,7 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
     setResending(true);
     setActionFeedback(null);
     setActionError(null);
+    clearAuthLinkError();
     try {
       await authService.resendVerificationEmail(user.email);
       setActionFeedback(`Verification email sent to ${user.email}.`);
@@ -204,7 +207,7 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
           onRefresh={() => void refreshAuthorization()}
           onSignOut={() => void signOut()}
           actionFeedback={actionFeedback}
-          actionError={actionError}
+          actionError={actionError ?? authLinkError?.message ?? null}
         />
       );
 

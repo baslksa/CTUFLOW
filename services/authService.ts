@@ -23,15 +23,190 @@ export interface AuthorizationSnapshot {
   authorizedTeam: DbTeamCode | null;
 }
 
+export interface AuthCallbackError {
+  error: string | null;
+  errorCode: string | null;
+  errorDescription: string | null;
+  typeHint: 'signup' | 'recovery' | null;
+  message: string;
+}
+
 const VALID_SELF_REGISTRATION_ROLES: readonly SelfRegistrationRole[] = [
   'resident',
   'specialist',
   'consultant'
 ];
 
+const HANDLED_AUTH_SEARCH_KEYS = [
+  'error',
+  'error_code',
+  'error_description',
+  'type',
+  'token_hash'
+] as const;
+
+const HANDLED_AUTH_HASH_KEYS = [
+  'access_token',
+  'refresh_token',
+  'expires_in',
+  'expires_at',
+  'token_type',
+  'provider_token',
+  'provider_refresh_token',
+  'type',
+  'error',
+  'error_code',
+  'error_description'
+] as const;
+
 const getRedirectUrl = (): string | undefined => {
   if (typeof window === 'undefined') return undefined;
   return window.location.origin;
+};
+
+const extractAuthUrlParams = (href?: string): {
+  searchParams: URLSearchParams;
+  hashParams: URLSearchParams;
+} | null => {
+  const targetHref =
+    href ?? (typeof window !== 'undefined' ? window.location.href : undefined);
+  if (!targetHref) return null;
+
+  try {
+    const parsed = new URL(targetHref, 'https://example.invalid');
+    const rawHash = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : parsed.hash;
+    const hashParams = rawHash.includes('=')
+      ? new URLSearchParams(rawHash)
+      : new URLSearchParams();
+    return {
+      searchParams: parsed.searchParams,
+      hashParams
+    };
+  } catch {
+    return null;
+  }
+};
+
+export const detectRecoveryInUrl = (href?: string): boolean => {
+  const extracted = extractAuthUrlParams(href);
+  if (!extracted) return false;
+
+  const { searchParams, hashParams } = extracted;
+  const hasError = Boolean(
+    hashParams.get('error') ||
+      hashParams.get('error_code') ||
+      searchParams.get('error') ||
+      searchParams.get('error_code')
+  );
+  if (hasError) return false;
+
+  return hashParams.get('type') === 'recovery' || searchParams.get('type') === 'recovery';
+};
+
+export const parseAuthCallbackError = (href?: string): AuthCallbackError | null => {
+  const extracted = extractAuthUrlParams(href);
+  if (!extracted) return null;
+
+  const { searchParams, hashParams } = extracted;
+  const error = hashParams.get('error') ?? searchParams.get('error');
+  const errorCode = hashParams.get('error_code') ?? searchParams.get('error_code');
+  const errorDescription =
+    hashParams.get('error_description') ?? searchParams.get('error_description');
+
+  if (!error && !errorCode && !errorDescription) {
+    return null;
+  }
+
+  const rawType = (hashParams.get('type') ?? searchParams.get('type') ?? '').toLowerCase();
+  const normalizedDesc = (errorDescription ?? '').replace(/\s+/g, ' ').trim();
+  const descLower = normalizedDesc.toLowerCase();
+
+  let typeHint: 'signup' | 'recovery' | null = null;
+  if (rawType === 'recovery' || descLower.includes('recovery') || descLower.includes('reset')) {
+    typeHint = 'recovery';
+  } else if (
+    rawType === 'signup' ||
+    descLower.includes('signup') ||
+    descLower.includes('confirmation') ||
+    descLower.includes('verify')
+  ) {
+    typeHint = 'signup';
+  }
+
+  let message: string;
+  if (
+    errorCode === 'otp_expired' ||
+    descLower.includes('expired') ||
+    descLower.includes('invalid')
+  ) {
+    if (typeHint === 'recovery') {
+      message =
+        'This password reset link is invalid or has expired. Please request a new password reset link.';
+    } else if (typeHint === 'signup') {
+      message =
+        'This email verification link is invalid or has expired. Please request a new verification email.';
+    } else {
+      message =
+        'This authentication link is invalid or has expired. Please request a new verification email or password reset link.';
+    }
+  } else if (normalizedDesc) {
+    message = /[.!?]$/.test(normalizedDesc) ? normalizedDesc : `${normalizedDesc}.`;
+  } else {
+    message =
+      'Authentication link verification failed. Please request a new verification email or password reset link.';
+  }
+
+  return {
+    error,
+    errorCode,
+    errorDescription: normalizedDesc || null,
+    typeHint,
+    message
+  };
+};
+
+export const buildCleanedAuthUrl = (href: string): string | null => {
+  try {
+    const url = new URL(href);
+    let changed = false;
+
+    for (const key of HANDLED_AUTH_SEARCH_KEYS) {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        changed = true;
+      }
+    }
+
+    const rawHash = url.hash.startsWith('#') ? url.hash.slice(1) : url.hash;
+    if (rawHash && rawHash.includes('=')) {
+      const hashParams = new URLSearchParams(rawHash);
+      let hashChanged = false;
+      for (const key of HANDLED_AUTH_HASH_KEYS) {
+        if (hashParams.has(key)) {
+          hashParams.delete(key);
+          hashChanged = true;
+        }
+      }
+      if (hashChanged) {
+        const remainingHash = hashParams.toString();
+        url.hash = remainingHash ? `#${remainingHash}` : '';
+        changed = true;
+      }
+    }
+
+    if (!changed) return null;
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return null;
+  }
+};
+
+export const cleanHandledAuthUrlParams = (): void => {
+  if (typeof window === 'undefined') return;
+  const cleanedPath = buildCleanedAuthUrl(window.location.href);
+  if (cleanedPath !== null) {
+    window.history.replaceState(window.history.state, '', cleanedPath);
+  }
 };
 
 export const isValidUserRole = (value: unknown): value is UserRole =>

@@ -4,7 +4,12 @@ import { useAuth } from '../contexts/AuthContext';
 import { authService } from '../services/authService';
 import type { DbTeamCode, SelfRegistrationRole } from '../types';
 
-export type AuthScreenMode = 'sign_in' | 'sign_up' | 'forgot_password' | 'recovery';
+export type AuthScreenMode =
+  | 'sign_in'
+  | 'sign_up'
+  | 'forgot_password'
+  | 'resend_verification'
+  | 'recovery';
 
 interface AuthViewProps {
   initialMode?: AuthScreenMode;
@@ -49,10 +54,13 @@ const EyeIcon: React.FC<{ visible: boolean }> = ({ visible }) =>
 
 const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
   const {
+    authLinkError,
+    clearAuthLinkError,
     pendingVerificationEmail,
     setPendingVerificationEmail,
     clearPasswordRecovery,
-    refreshAuthorization
+    refreshAuthorization,
+    signOut
   } = useAuth();
 
   const [mode, setMode] = useState<AuthScreenMode>(initialMode);
@@ -78,6 +86,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setMode(nextMode);
     setError(null);
     setInfoMessage(null);
+    clearAuthLinkError();
     setPassword('');
     setConfirmPassword('');
     setShowPassword(false);
@@ -98,6 +107,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     e.preventDefault();
     setError(null);
     setInfoMessage(null);
+    clearAuthLinkError();
 
     if (!email.trim() || !password) {
       setError('Please enter your email address and password.');
@@ -121,6 +131,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     e.preventDefault();
     setError(null);
     setInfoMessage(null);
+    clearAuthLinkError();
 
     const trimmedName = fullName.trim();
     const trimmedEmail = email.trim();
@@ -204,6 +215,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     e.preventDefault();
     setError(null);
     setInfoMessage(null);
+    clearAuthLinkError();
 
     if (!email.trim() || !email.trim().includes('@')) {
       setError('Please enter a valid email address.');
@@ -219,6 +231,33 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to request password reset.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResendVerificationSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setInfoMessage(null);
+    clearAuthLinkError();
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await authService.resendVerificationEmail(trimmedEmail);
+      setInfoMessage(
+        `Verification email sent to ${trimmedEmail}. Please check your inbox and follow the new link.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to resend verification email.'
       );
     } finally {
       setSubmitting(false);
@@ -336,6 +375,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
               {mode === 'sign_in' && 'Physician Sign In'}
               {mode === 'sign_up' && 'Create Account'}
               {mode === 'forgot_password' && 'Reset Password'}
+              {mode === 'resend_verification' && 'Resend Verification'}
               {mode === 'recovery' && 'Set New Password'}
             </h2>
             <p className="text-xs font-bold uppercase tracking-[0.2em] text-slate-400 mt-2">
@@ -367,6 +407,51 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
               >
                 Create Account
               </button>
+            </div>
+          )}
+
+          {authLinkError && mode !== 'recovery' && (
+            <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-2xl space-y-3">
+              <div className="flex items-start space-x-3">
+                <div className="bg-red-100 p-1.5 rounded-xl flex-shrink-0">
+                  <svg className="h-4 w-4 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs font-black uppercase tracking-wider text-red-800">
+                    Authentication Link Issue
+                  </p>
+                  <p className="text-sm font-semibold text-red-700">{authLinkError.message}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 pl-9">
+                {authLinkError.typeHint !== 'recovery' && (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('resend_verification')}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 transition-colors"
+                  >
+                    Resend Verification Email
+                  </button>
+                )}
+                {authLinkError.typeHint !== 'signup' && (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('forgot_password')}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 transition-colors"
+                  >
+                    Reset Password
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={clearAuthLinkError}
+                  className="px-3 py-2 rounded-xl text-xs font-semibold text-red-700 hover:text-red-900"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
           )}
 
@@ -644,6 +729,51 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
             </form>
           )}
 
+          {mode === 'resend_verification' && (
+            <form onSubmit={handleResendVerificationSubmit} className="space-y-6">
+              <p className="text-sm text-slate-500">
+                Enter the email address used for your registration and we will send a new verification link.
+              </p>
+
+              <div className="space-y-2">
+                <label htmlFor="resend-email" className="text-xs font-black uppercase tracking-[0.2em] text-slate-400 block ml-1">
+                  Email Address
+                </label>
+                <input
+                  id="resend-email"
+                  type="email"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="physician@hospital.org"
+                  className="w-full px-4 py-3.5 bg-slate-50 border-2 border-slate-100 rounded-2xl focus:bg-white focus:ring-4 focus:ring-emerald-100 focus:border-emerald-400 outline-none transition-all font-semibold text-slate-900"
+                  required
+                />
+              </div>
+
+              <div className="space-y-3">
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="group relative w-full overflow-hidden bg-slate-900 text-white py-4 px-6 rounded-2xl font-black text-sm uppercase tracking-[0.2em] hover:bg-slate-800 transition-all shadow-xl shadow-slate-200 disabled:opacity-60"
+                >
+                  <div className="absolute inset-0 bg-gradient-to-r from-emerald-600 to-teal-600 opacity-0 group-hover:opacity-100 transition-opacity"></div>
+                  <span className="relative">
+                    {submitting ? 'Sending Verification...' : 'Resend Verification Email'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => switchMode('sign_in')}
+                  className="w-full py-3 text-xs font-bold uppercase tracking-wider text-slate-500 hover:text-slate-800"
+                >
+                  Back to Sign In
+                </button>
+              </div>
+            </form>
+          )}
+
           {mode === 'recovery' && (
             <form onSubmit={handleRecoverySubmit} className="space-y-5">
               <div className="space-y-2">
@@ -700,16 +830,27 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
                 </div>
               </div>
 
-              <button
-                type="submit"
-                disabled={submitting}
-                className="group relative w-full overflow-hidden bg-slate-900 text-white py-4 px-6 rounded-2xl font-black text-sm uppercase tracking-[0.2em] hover:bg-slate-800 transition-all shadow-xl shadow-slate-200 disabled:opacity-60"
-              >
-                <div className="absolute inset-0 bg-gradient-to-r from-emerald-600 to-teal-600 opacity-0 group-hover:opacity-100 transition-opacity"></div>
-                <span className="relative">
-                  {submitting ? 'Updating Password...' : 'Update Password'}
-                </span>
-              </button>
+              <div className="space-y-3">
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="group relative w-full overflow-hidden bg-slate-900 text-white py-4 px-6 rounded-2xl font-black text-sm uppercase tracking-[0.2em] hover:bg-slate-800 transition-all shadow-xl shadow-slate-200 disabled:opacity-60"
+                >
+                  <div className="absolute inset-0 bg-gradient-to-r from-emerald-600 to-teal-600 opacity-0 group-hover:opacity-100 transition-opacity"></div>
+                  <span className="relative">
+                    {submitting ? 'Updating Password...' : 'Update Password'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void signOut()}
+                  className="w-full py-3 text-xs font-bold uppercase tracking-wider text-slate-500 hover:text-slate-800 disabled:opacity-50"
+                >
+                  Cancel &amp; Sign Out
+                </button>
+              </div>
             </form>
           )}
         </div>

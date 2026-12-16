@@ -10,8 +10,12 @@ import React, {
 import type { Session, User } from '@supabase/supabase-js';
 import {
   authService,
+  cleanHandledAuthUrlParams,
+  detectRecoveryInUrl,
   isEmailVerified,
-  isValidUserRole
+  isValidUserRole,
+  parseAuthCallbackError,
+  type AuthCallbackError
 } from '../services/authService';
 import { isSupabaseConfigured, supabaseConfigError } from '../services/supabase';
 import type { DbTeamCode, ProfileRow, UserRole, VerifyAuthorizationResult } from '../types';
@@ -38,8 +42,10 @@ export interface AuthContextValue {
   loading: boolean;
   accountStatus: AccountStatus;
   errorMessage: string | null;
+  authLinkError: AuthCallbackError | null;
   pendingVerificationEmail: string | null;
   setPendingVerificationEmail: (email: string | null) => void;
+  clearAuthLinkError: () => void;
   clearPasswordRecovery: () => void;
   refreshAuthorization: () => Promise<void>;
   verifyAuthorizationBeforeAction: () => Promise<VerifyAuthorizationResult>;
@@ -47,13 +53,6 @@ export interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
-
-const detectRecoveryUrlFlag = (): boolean => {
-  if (typeof window === 'undefined') return false;
-  const hash = window.location.hash;
-  const search = window.location.search;
-  return hash.includes('type=recovery') || search.includes('type=recovery');
-};
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [session, setSession] = useState<Session | null>(null);
@@ -68,15 +67,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [errorMessage, setErrorMessage] = useState<string | null>(
     isSupabaseConfigured ? null : supabaseConfigError
   );
+  const [authLinkError, setAuthLinkError] = useState<AuthCallbackError | null>(() =>
+    parseAuthCallbackError()
+  );
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() =>
-    detectRecoveryUrlFlag()
+    detectRecoveryInUrl()
   );
 
   // Incremented on every session/user change or sign-out so stale async responses are discarded
   const authRequestIdRef = useRef<number>(0);
   const currentUserIdRef = useRef<string | null>(null);
   const sessionRef = useRef<Session | null>(null);
+  // Authoritative synchronous ref preventing stale closures across recovery transitions & background events
+  const isPasswordRecoveryRef = useRef<boolean>(isPasswordRecovery);
+
+  const setPasswordRecoveryMode = useCallback((active: boolean) => {
+    isPasswordRecoveryRef.current = active;
+    setIsPasswordRecovery(active);
+  }, []);
+
+  const clearAuthLinkError = useCallback(() => {
+    setAuthLinkError(null);
+  }, []);
 
   const clearAuthorizationState = useCallback(() => {
     setProfile(null);
@@ -232,7 +245,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentUserIdRef.current = latestSession?.user?.id ?? null;
       setSession(latestSession);
       setUser(latestSession?.user ?? null);
-      await resolveAuthorization(latestSession, isPasswordRecovery);
+      await resolveAuthorization(latestSession, isPasswordRecoveryRef.current);
     } catch (err) {
       clearAuthorizationState();
       setAccountStatus('service_error');
@@ -241,7 +254,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
       setLoading(false);
     }
-  }, [clearAuthorizationState, isPasswordRecovery, resolveAuthorization]);
+  }, [clearAuthorizationState, resolveAuthorization]);
 
   const verifyAuthorizationBeforeAction = useCallback(async (): Promise<VerifyAuthorizationResult> => {
     if (!isSupabaseConfigured) {
@@ -250,6 +263,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const msg = supabaseConfigError ?? 'Supabase service is unavailable.';
       setErrorMessage(msg);
       return { authorized: false, role: null, team: null, error: msg };
+    }
+
+    if (isPasswordRecoveryRef.current) {
+      clearAuthorizationState();
+      setAccountStatus('password_recovery');
+      return {
+        authorized: false,
+        role: null,
+        team: null,
+        error: 'Please complete password recovery before performing clinical actions.'
+      };
     }
 
     try {
@@ -372,24 +396,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(null);
     clearAuthorizationState();
     setPendingVerificationEmail(null);
-    setIsPasswordRecovery(false);
+    setPasswordRecoveryMode(false);
+    setAuthLinkError(null);
     setErrorMessage(null);
     setAccountStatus(isSupabaseConfigured ? 'signed_out' : 'config_unavailable');
     setLoading(false);
+    cleanHandledAuthUrlParams();
 
     try {
       await authService.signOut();
     } catch (err) {
       console.error('Sign out error:', err);
     }
-  }, [clearAuthorizationState]);
+  }, [clearAuthorizationState, setPasswordRecoveryMode]);
 
   const clearPasswordRecovery = useCallback(() => {
-    setIsPasswordRecovery(false);
-    if (typeof window !== 'undefined' && window.location.hash.includes('type=recovery')) {
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    }
-  }, []);
+    setPasswordRecoveryMode(false);
+    setAuthLinkError(null);
+    cleanHandledAuthUrlParams();
+  }, [setPasswordRecoveryMode]);
 
   useEffect(() => {
     if (!isSupabaseConfigured) {
@@ -406,14 +431,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       .getSession()
       .then((initialSession) => {
         if (!isMounted) return;
+        // Only clean handled auth parameters after Supabase session detection (initializePromise) finishes
+        cleanHandledAuthUrlParams();
         sessionRef.current = initialSession;
         currentUserIdRef.current = initialSession?.user?.id ?? null;
         setSession(initialSession);
         setUser(initialSession?.user ?? null);
-        void resolveAuthorization(initialSession, isPasswordRecovery);
+        void resolveAuthorization(initialSession, isPasswordRecoveryRef.current);
       })
       .catch((err) => {
         if (!isMounted) return;
+        cleanHandledAuthUrlParams();
         clearAuthorizationState();
         setAccountStatus('service_error');
         setErrorMessage(
@@ -429,6 +457,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const nextUserId = nextSession?.user?.id ?? null;
       const previousUserId = currentUserIdRef.current;
       const userChanged = nextUserId !== previousUserId;
+      const identityChangedFromActiveUser =
+        previousUserId !== null && nextUserId !== previousUserId;
 
       sessionRef.current = nextSession;
       currentUserIdRef.current = nextUserId;
@@ -438,10 +468,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (event === 'SIGNED_OUT' || !nextSession) {
         authRequestIdRef.current += 1;
         clearAuthorizationState();
-        setIsPasswordRecovery(false);
+        setPasswordRecoveryMode(false);
         setErrorMessage(null);
         setAccountStatus('signed_out');
         setLoading(false);
+        cleanHandledAuthUrlParams();
         return;
       }
 
@@ -450,13 +481,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (event === 'PASSWORD_RECOVERY') {
-        setIsPasswordRecovery(true);
+        setAuthLinkError(null);
+        setPasswordRecoveryMode(true);
         window.setTimeout(() => {
           if (isMounted) {
-            void resolveAuthorization(nextSession, true);
+            cleanHandledAuthUrlParams();
+            void resolveAuthorization(nextSession, isPasswordRecoveryRef.current);
           }
         }, 0);
         return;
+      }
+
+      // Exit recovery mode on identity change; preserve it across background events (TOKEN_REFRESHED, SIGNED_IN on focus, etc.)
+      if (identityChangedFromActiveUser && isPasswordRecoveryRef.current) {
+        setPasswordRecoveryMode(false);
       }
 
       if (
@@ -465,12 +503,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         event === 'USER_UPDATED' ||
         userChanged
       ) {
-        if (event === 'SIGNED_IN' && nextSession.user) {
+        if (event === 'SIGNED_IN' && nextSession.user && !isPasswordRecoveryRef.current) {
           setPendingVerificationEmail(null);
+          setAuthLinkError(null);
         }
         window.setTimeout(() => {
           if (isMounted) {
-            void resolveAuthorization(nextSession, false);
+            void resolveAuthorization(nextSession, isPasswordRecoveryRef.current);
           }
         }, 0);
       }
@@ -494,7 +533,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const now = Date.now();
       if (now - lastFocusCheckRef.current < 3000) return;
       lastFocusCheckRef.current = now;
-      void resolveAuthorization(sessionRef.current, isPasswordRecovery);
+      void resolveAuthorization(sessionRef.current, isPasswordRecoveryRef.current);
     };
 
     const handleVisibilityChange = () => {
@@ -510,7 +549,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.removeEventListener('focus', handleFocusRevalidation);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [isPasswordRecovery, resolveAuthorization]);
+  }, [resolveAuthorization]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -522,8 +561,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       loading,
       accountStatus,
       errorMessage,
+      authLinkError,
       pendingVerificationEmail,
       setPendingVerificationEmail,
+      clearAuthLinkError,
       clearPasswordRecovery,
       refreshAuthorization,
       verifyAuthorizationBeforeAction,
@@ -538,7 +579,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       loading,
       accountStatus,
       errorMessage,
+      authLinkError,
       pendingVerificationEmail,
+      clearAuthLinkError,
       clearPasswordRecovery,
       refreshAuthorization,
       verifyAuthorizationBeforeAction,
