@@ -31,7 +31,7 @@ const ClinicalWorkspace: React.FC<{
 };
 
 const AppShell: React.FC = () => {
-  const { accountStatus, profile, authorizedRole, user, signOut } = useAuth();
+  const { accountStatus, profile, authorizedRole, user, signingOut, signOut } = useAuth();
   const [currentView, setCurrentView] = useState<ViewState>('HOME');
 
   const isApproved = accountStatus === 'approved_active';
@@ -56,6 +56,7 @@ const AppShell: React.FC = () => {
       onOpenAdminDashboard={canAccessAdmin ? () => setCurrentView('ADMIN_DASHBOARD') : undefined}
       userName={isApproved ? profile?.full_name ?? user?.email ?? null : null}
       roleLabel={isApproved ? formatRoleLabel(authorizedRole) : null}
+      signingOut={signingOut}
       onSignOut={isApproved ? () => void signOut() : undefined}
     >
       <AccountStatusGate>

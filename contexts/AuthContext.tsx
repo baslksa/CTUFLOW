@@ -15,9 +15,16 @@ import {
   isEmailVerified,
   isValidUserRole,
   parseAuthCallbackError,
-  type AuthCallbackError
+  REMOTE_SIGNOUT_UNCONFIRMED_ADVISORY,
+  type AuthCallbackError,
+  type SignOutResult
 } from '../services/authService';
-import { isSupabaseConfigured, supabaseConfigError } from '../services/supabase';
+import {
+  hasPersistedAuthSession,
+  isAuthStorageWriteBlocked,
+  isSupabaseConfigured,
+  supabaseConfigError
+} from '../services/supabase';
 import type { DbTeamCode, ProfileRow, UserRole, VerifyAuthorizationResult } from '../types';
 
 export type AccountStatus =
@@ -40,16 +47,19 @@ export interface AuthContextValue {
   authorizedRole: UserRole | null;
   authorizedTeam: DbTeamCode | null;
   loading: boolean;
+  signingOut: boolean;
   accountStatus: AccountStatus;
   errorMessage: string | null;
   authLinkError: AuthCallbackError | null;
+  signOutAdvisory: string | null;
   pendingVerificationEmail: string | null;
   setPendingVerificationEmail: (email: string | null) => void;
   clearAuthLinkError: () => void;
+  clearSignOutAdvisory: () => void;
   clearPasswordRecovery: () => void;
   refreshAuthorization: () => Promise<void>;
   verifyAuthorizationBeforeAction: () => Promise<VerifyAuthorizationResult>;
-  signOut: () => Promise<void>;
+  signOut: () => Promise<SignOutResult>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -70,6 +80,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [authLinkError, setAuthLinkError] = useState<AuthCallbackError | null>(() =>
     parseAuthCallbackError()
   );
+  const [signOutAdvisory, setSignOutAdvisory] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState<boolean>(false);
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() =>
     detectRecoveryInUrl()
@@ -79,6 +91,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const authRequestIdRef = useRef<number>(0);
   const currentUserIdRef = useRef<string | null>(null);
   const sessionRef = useRef<Session | null>(null);
+  const signingOutRef = useRef<boolean>(false);
+  const signOutPromiseRef = useRef<Promise<SignOutResult> | null>(null);
+  const hasSignedOutOnceRef = useRef<boolean>(false);
   // Authoritative synchronous ref preventing stale closures across recovery transitions & background events
   const isPasswordRecoveryRef = useRef<boolean>(isPasswordRecovery);
 
@@ -89,6 +104,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const clearAuthLinkError = useCallback(() => {
     setAuthLinkError(null);
+  }, []);
+
+  const clearSignOutAdvisory = useCallback(() => {
+    setSignOutAdvisory(null);
   }, []);
 
   const clearAuthorizationState = useCallback(() => {
@@ -110,6 +129,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           supabaseConfigError ?? 'Supabase authentication service is unavailable.'
         );
         setLoading(false);
+        return;
+      }
+
+      if (requestId !== authRequestIdRef.current || isAuthStorageWriteBlocked()) {
         return;
       }
 
@@ -145,7 +168,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const snapshot = await authService.fetchAuthorizationSnapshot(activeUser.id);
 
-        if (requestId !== authRequestIdRef.current) {
+        if (requestId !== authRequestIdRef.current || isAuthStorageWriteBlocked()) {
           return;
         }
 
@@ -211,7 +234,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setErrorMessage('Unable to verify account authorization with the database.');
         setLoading(false);
       } catch (err) {
-        if (requestId !== authRequestIdRef.current) {
+        if (requestId !== authRequestIdRef.current || isAuthStorageWriteBlocked()) {
           return;
         }
 
@@ -236,17 +259,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    if (signingOutRef.current || isAuthStorageWriteBlocked()) {
+      return;
+    }
+
+    const refreshSeq = ++authRequestIdRef.current;
     setLoading(true);
     setErrorMessage(null);
 
     try {
       const latestSession = await authService.getSession();
+      if (
+        signingOutRef.current ||
+        authRequestIdRef.current !== refreshSeq ||
+        isAuthStorageWriteBlocked()
+      ) {
+        return;
+      }
       sessionRef.current = latestSession;
       currentUserIdRef.current = latestSession?.user?.id ?? null;
       setSession(latestSession);
       setUser(latestSession?.user ?? null);
       await resolveAuthorization(latestSession, isPasswordRecoveryRef.current);
     } catch (err) {
+      if (
+        signingOutRef.current ||
+        authRequestIdRef.current !== refreshSeq ||
+        isAuthStorageWriteBlocked()
+      ) {
+        return;
+      }
       clearAuthorizationState();
       setAccountStatus('service_error');
       setErrorMessage(
@@ -265,6 +307,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { authorized: false, role: null, team: null, error: msg };
     }
 
+    if (signingOutRef.current || isAuthStorageWriteBlocked()) {
+      return {
+        authorized: false,
+        role: null,
+        team: null,
+        error: 'Your session has ended. Please sign in again.'
+      };
+    }
+
     if (isPasswordRecoveryRef.current) {
       clearAuthorizationState();
       setAccountStatus('password_recovery');
@@ -276,8 +327,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
+    const actionSeq = authRequestIdRef.current;
+
     try {
       const latestSession = await authService.getSession();
+      if (
+        signingOutRef.current ||
+        authRequestIdRef.current !== actionSeq ||
+        isAuthStorageWriteBlocked()
+      ) {
+        return {
+          authorized: false,
+          role: null,
+          team: null,
+          error: 'Your session has ended. Please sign in again.'
+        };
+      }
+
       sessionRef.current = latestSession;
       currentUserIdRef.current = latestSession?.user?.id ?? null;
       setSession(latestSession);
@@ -306,6 +372,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const snapshot = await authService.fetchAuthorizationSnapshot(latestSession.user.id);
+      if (
+        signingOutRef.current ||
+        authRequestIdRef.current !== actionSeq ||
+        isAuthStorageWriteBlocked()
+      ) {
+        return {
+          authorized: false,
+          role: null,
+          team: null,
+          error: 'Your session has ended. Please sign in again.'
+        };
+      }
+
       const fetchedProfile = snapshot.profile;
 
       if (!fetchedProfile) {
@@ -388,8 +467,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [clearAuthorizationState]);
 
-  const signOut = useCallback(async () => {
-    authRequestIdRef.current += 1;
+  const signOut = useCallback(async (): Promise<SignOutResult> => {
+    if (signOutPromiseRef.current) {
+      return signOutPromiseRef.current;
+    }
+
+    hasSignedOutOnceRef.current = true;
+    const signOutSeq = ++authRequestIdRef.current;
+    signingOutRef.current = true;
+    setSigningOut(true);
     currentUserIdRef.current = null;
     sessionRef.current = null;
     setSession(null);
@@ -398,16 +484,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setPendingVerificationEmail(null);
     setPasswordRecoveryMode(false);
     setAuthLinkError(null);
+    setSignOutAdvisory(null);
     setErrorMessage(null);
     setAccountStatus(isSupabaseConfigured ? 'signed_out' : 'config_unavailable');
     setLoading(false);
     cleanHandledAuthUrlParams();
 
-    try {
-      await authService.signOut();
-    } catch (err) {
-      console.error('Sign out error:', err);
-    }
+    const pendingSignOut = (async (): Promise<SignOutResult> => {
+      try {
+        const result = await authService.signOut();
+        if (authRequestIdRef.current === signOutSeq && result.advisory) {
+          setSignOutAdvisory(result.advisory);
+        }
+        return result;
+      } catch (err) {
+        console.error('Sign out error:', err);
+        const fallbackResult: SignOutResult = {
+          remoteRevoked: false,
+          localCleared: !hasPersistedAuthSession(),
+          advisory: REMOTE_SIGNOUT_UNCONFIRMED_ADVISORY
+        };
+        if (authRequestIdRef.current === signOutSeq) {
+          setSignOutAdvisory(fallbackResult.advisory);
+        }
+        return fallbackResult;
+      } finally {
+        if (signOutPromiseRef.current === pendingSignOut) {
+          signingOutRef.current = false;
+          signOutPromiseRef.current = null;
+          setSigningOut(false);
+        }
+      }
+    })();
+
+    signOutPromiseRef.current = pendingSignOut;
+    return pendingSignOut;
   }, [clearAuthorizationState, setPasswordRecoveryMode]);
 
   const clearPasswordRecovery = useCallback(() => {
@@ -425,12 +536,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     let isMounted = true;
+    const initialMountSeq = authRequestIdRef.current;
 
     // 1. Initial session restoration
     authService
       .getSession()
       .then((initialSession) => {
-        if (!isMounted) return;
+        if (
+          !isMounted ||
+          authRequestIdRef.current !== initialMountSeq ||
+          isAuthStorageWriteBlocked()
+        ) {
+          return;
+        }
         // Only clean handled auth parameters after Supabase session detection (initializePromise) finishes
         cleanHandledAuthUrlParams();
         sessionRef.current = initialSession;
@@ -440,7 +558,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         void resolveAuthorization(initialSession, isPasswordRecoveryRef.current);
       })
       .catch((err) => {
-        if (!isMounted) return;
+        if (
+          !isMounted ||
+          authRequestIdRef.current !== initialMountSeq ||
+          isAuthStorageWriteBlocked()
+        ) {
+          return;
+        }
         cleanHandledAuthUrlParams();
         clearAuthorizationState();
         setAccountStatus('service_error');
@@ -454,19 +578,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const { unsubscribe } = authService.onAuthStateChange((event, nextSession) => {
       if (!isMounted) return;
 
-      const nextUserId = nextSession?.user?.id ?? null;
-      const previousUserId = currentUserIdRef.current;
-      const userChanged = nextUserId !== previousUserId;
-      const identityChangedFromActiveUser =
-        previousUserId !== null && nextUserId !== previousUserId;
-
-      sessionRef.current = nextSession;
-      currentUserIdRef.current = nextUserId;
-      setSession(nextSession);
-      setUser(nextSession?.user ?? null);
-
       if (event === 'SIGNED_OUT' || !nextSession) {
         authRequestIdRef.current += 1;
+        currentUserIdRef.current = null;
+        sessionRef.current = null;
+        setSession(null);
+        setUser(null);
         clearAuthorizationState();
         setPasswordRecoveryMode(false);
         setErrorMessage(null);
@@ -476,15 +593,52 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
+      // Discard stale or background auth events while sign-out cleanup / barrier is active
+      if (isAuthStorageWriteBlocked()) {
+        return;
+      }
+
+      if (
+        currentUserIdRef.current === null &&
+        (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED')
+      ) {
+        return;
+      }
+
+      if (
+        hasSignedOutOnceRef.current &&
+        currentUserIdRef.current === null &&
+        !hasPersistedAuthSession()
+      ) {
+        return;
+      }
+
+      const nextUserId = nextSession.user?.id ?? null;
+      const previousUserId = currentUserIdRef.current;
+      const userChanged = nextUserId !== previousUserId;
+      const identityChangedFromActiveUser =
+        previousUserId !== null && nextUserId !== previousUserId;
+
+      sessionRef.current = nextSession;
+      currentUserIdRef.current = nextUserId;
+      setSession(nextSession);
+      setUser(nextSession.user ?? null);
+
       if (userChanged) {
         clearAuthorizationState();
       }
 
       if (event === 'PASSWORD_RECOVERY') {
         setAuthLinkError(null);
+        setSignOutAdvisory(null);
         setPasswordRecoveryMode(true);
+        const recoverySeq = authRequestIdRef.current;
         window.setTimeout(() => {
-          if (isMounted) {
+          if (
+            isMounted &&
+            authRequestIdRef.current === recoverySeq &&
+            !isAuthStorageWriteBlocked()
+          ) {
             cleanHandledAuthUrlParams();
             void resolveAuthorization(nextSession, isPasswordRecoveryRef.current);
           }
@@ -506,9 +660,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (event === 'SIGNED_IN' && nextSession.user && !isPasswordRecoveryRef.current) {
           setPendingVerificationEmail(null);
           setAuthLinkError(null);
+          setSignOutAdvisory(null);
         }
+        const eventSeq = authRequestIdRef.current;
         window.setTimeout(() => {
-          if (isMounted) {
+          if (
+            isMounted &&
+            authRequestIdRef.current === eventSeq &&
+            !isAuthStorageWriteBlocked()
+          ) {
             void resolveAuthorization(nextSession, isPasswordRecoveryRef.current);
           }
         }, 0);
@@ -529,7 +689,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!isSupabaseConfigured) return;
 
     const handleFocusRevalidation = () => {
-      if (!sessionRef.current) return;
+      if (signingOutRef.current || isAuthStorageWriteBlocked() || !sessionRef.current) return;
       const now = Date.now();
       if (now - lastFocusCheckRef.current < 3000) return;
       lastFocusCheckRef.current = now;
@@ -559,12 +719,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       authorizedRole,
       authorizedTeam,
       loading,
+      signingOut,
       accountStatus,
       errorMessage,
       authLinkError,
+      signOutAdvisory,
       pendingVerificationEmail,
       setPendingVerificationEmail,
       clearAuthLinkError,
+      clearSignOutAdvisory,
       clearPasswordRecovery,
       refreshAuthorization,
       verifyAuthorizationBeforeAction,
@@ -577,11 +740,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       authorizedRole,
       authorizedTeam,
       loading,
+      signingOut,
       accountStatus,
       errorMessage,
       authLinkError,
+      signOutAdvisory,
       pendingVerificationEmail,
       clearAuthLinkError,
+      clearSignOutAdvisory,
       clearPasswordRecovery,
       refreshAuthorization,
       verifyAuthorizationBeforeAction,

@@ -56,10 +56,13 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
   const {
     authLinkError,
     clearAuthLinkError,
+    signOutAdvisory,
+    clearSignOutAdvisory,
     pendingVerificationEmail,
     setPendingVerificationEmail,
     clearPasswordRecovery,
     refreshAuthorization,
+    signingOut,
     signOut
   } = useAuth();
 
@@ -87,6 +90,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setError(null);
     setInfoMessage(null);
     clearAuthLinkError();
+    clearSignOutAdvisory();
     setPassword('');
     setConfirmPassword('');
     setShowPassword(false);
@@ -108,6 +112,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setError(null);
     setInfoMessage(null);
     clearAuthLinkError();
+    clearSignOutAdvisory();
 
     if (!email.trim() || !password) {
       setError('Please enter your email address and password.');
@@ -132,6 +137,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setError(null);
     setInfoMessage(null);
     clearAuthLinkError();
+    clearSignOutAdvisory();
 
     const trimmedName = fullName.trim();
     const trimmedEmail = email.trim();
@@ -216,6 +222,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setError(null);
     setInfoMessage(null);
     clearAuthLinkError();
+    clearSignOutAdvisory();
 
     if (!email.trim() || !email.trim().includes('@')) {
       setError('Please enter a valid email address.');
@@ -242,6 +249,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setError(null);
     setInfoMessage(null);
     clearAuthLinkError();
+    clearSignOutAdvisory();
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
@@ -410,6 +418,35 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
             </div>
           )}
 
+          {signOutAdvisory && mode !== 'recovery' && (
+            <div className="mb-6 p-4 bg-amber-50 border border-amber-200 rounded-2xl space-y-2">
+              <div className="flex items-start space-x-3">
+                <div className="bg-amber-100 p-1.5 rounded-xl flex-shrink-0">
+                  <svg className="h-4 w-4 text-amber-700" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                  </svg>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs font-black uppercase tracking-wider text-amber-900">
+                    Local Sign-Out Notice
+                  </p>
+                  <p className="text-sm font-medium text-amber-800 leading-relaxed">
+                    {signOutAdvisory}
+                  </p>
+                </div>
+              </div>
+              <div className="pl-9">
+                <button
+                  type="button"
+                  onClick={clearSignOutAdvisory}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold text-amber-800 hover:text-amber-950"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
           {authLinkError && mode !== 'recovery' && (
             <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-2xl space-y-3">
               <div className="flex items-start space-x-3">
@@ -527,12 +564,12 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
 
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || signingOut}
                 className="group relative w-full overflow-hidden bg-slate-900 text-white py-4 px-6 rounded-2xl font-black text-sm uppercase tracking-[0.2em] hover:bg-slate-800 transition-all shadow-xl shadow-slate-200 active:scale-[0.98] disabled:opacity-60"
               >
                 <div className="absolute inset-0 bg-gradient-to-r from-emerald-600 to-teal-600 opacity-0 group-hover:opacity-100 transition-opacity"></div>
                 <span className="relative flex items-center justify-center">
-                  {submitting ? 'Signing In...' : 'Sign In'}
+                  {signingOut ? 'Signing Out...' : submitting ? 'Signing In...' : 'Sign In'}
                 </span>
               </button>
             </form>
@@ -673,12 +710,16 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
 
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || signingOut}
                 className="group relative w-full overflow-hidden bg-slate-900 text-white py-4 px-6 rounded-2xl font-black text-sm uppercase tracking-[0.2em] hover:bg-slate-800 transition-all shadow-xl shadow-slate-200 active:scale-[0.98] disabled:opacity-60"
               >
                 <div className="absolute inset-0 bg-gradient-to-r from-emerald-600 to-teal-600 opacity-0 group-hover:opacity-100 transition-opacity"></div>
                 <span className="relative flex items-center justify-center">
-                  {submitting ? 'Creating Account...' : 'Create Account'}
+                  {signingOut
+                    ? 'Signing Out...'
+                    : submitting
+                      ? 'Creating Account...'
+                      : 'Create Account'}
                 </span>
               </button>
             </form>
@@ -844,11 +885,11 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
 
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || signingOut}
                   onClick={() => void signOut()}
                   className="w-full py-3 text-xs font-bold uppercase tracking-wider text-slate-500 hover:text-slate-800 disabled:opacity-50"
                 >
-                  Cancel &amp; Sign Out
+                  {signingOut ? 'Signing Out...' : 'Cancel & Sign Out'}
                 </button>
               </div>
             </form>

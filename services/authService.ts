@@ -1,13 +1,21 @@
-import type { AuthChangeEvent, Session, User } from '@supabase/supabase-js';
+import type { AuthChangeEvent, Session, SupabaseClient, User } from '@supabase/supabase-js';
 import { DB_TEAM_CODES, USER_ROLES } from '../constants';
 import type {
+  Database,
   DbTeamCode,
   ProfileRow,
   RegistrationMetadata,
   SelfRegistrationRole,
   UserRole
 } from '../types';
-import { getSupabaseClient, isSupabaseConfigured, supabase } from './supabase';
+import {
+  allowAuthStorageWrites,
+  authStorageController,
+  type ControlledAuthStorageController,
+  getSupabaseClient,
+  isSupabaseConfigured,
+  supabase
+} from './supabase';
 
 export interface SignUpInput {
   email: string;
@@ -30,6 +38,122 @@ export interface AuthCallbackError {
   typeHint: 'signup' | 'recovery' | null;
   message: string;
 }
+
+export interface SignOutResult {
+  remoteRevoked: boolean;
+  localCleared: boolean;
+  advisory: string | null;
+}
+
+export interface ExecuteSignOutOptions {
+  globalTimeoutMs?: number;
+  localTimeoutMs?: number;
+}
+
+export const DEFAULT_SIGNOUT_GLOBAL_TIMEOUT_MS = 5000;
+export const DEFAULT_SIGNOUT_LOCAL_TIMEOUT_MS = 1500;
+
+export const REMOTE_SIGNOUT_UNCONFIRMED_ADVISORY =
+  'You have been signed out of this device and your local session has been cleared. However, remote server session revocation could not be confirmed due to a network issue or timeout. Any previously issued tokens or sessions on other devices may remain active until they expire.';
+
+const raceWithTimeout = async <T>(
+  operation: Promise<T>,
+  timeoutMs: number
+): Promise<{ timedOut: boolean; value?: T }> => {
+  if (timeoutMs <= 0) {
+    return { timedOut: true };
+  }
+
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<{ timedOut: true }>((resolve) => {
+    timerId = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+  });
+
+  try {
+    const outcome = await Promise.race([
+      operation.then((value) => ({ timedOut: false as const, value })),
+      timeoutPromise
+    ]);
+    return outcome;
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+  }
+};
+
+export const executeSecureSignOut = async (
+  client: SupabaseClient<Database> | null,
+  storageController: ControlledAuthStorageController = authStorageController,
+  options?: ExecuteSignOutOptions
+): Promise<SignOutResult> => {
+  const signOutEpoch = storageController.beginSignOutWriteBlock();
+
+  if (!client) {
+    storageController.clearManagedAuthStorage(signOutEpoch);
+    return {
+      remoteRevoked: true,
+      localCleared: !storageController.hasStoredAuthSession(),
+      advisory: null
+    };
+  }
+
+  const globalTimeoutMs = options?.globalTimeoutMs ?? DEFAULT_SIGNOUT_GLOBAL_TIMEOUT_MS;
+  const localTimeoutMs = options?.localTimeoutMs ?? DEFAULT_SIGNOUT_LOCAL_TIMEOUT_MS;
+
+  let remoteRevoked = false;
+  const logoutAbortController = storageController.createLogoutAbortController();
+
+  try {
+    const globalOutcome = await raceWithTimeout(
+      client.auth.signOut({ scope: 'global' }),
+      globalTimeoutMs
+    );
+    if (globalOutcome.timedOut) {
+      logoutAbortController.abort();
+    } else if (!globalOutcome.value?.error) {
+      remoteRevoked = true;
+    }
+  } catch {
+    logoutAbortController.abort();
+    remoteRevoked = false;
+  } finally {
+    storageController.clearLogoutAbortController(logoutAbortController);
+  }
+
+  if (!remoteRevoked) {
+    // Clear local CTUFLOW auth keys immediately so subsequent reads cannot resurrect the session
+    storageController.clearManagedAuthStorage(signOutEpoch);
+
+    // Best-effort SDK local teardown (emits SIGNED_OUT & clears in-memory state when lock is free)
+    const localAbortController = storageController.createLogoutAbortController();
+    try {
+      const localOutcome = await raceWithTimeout(
+        client.auth.signOut({ scope: 'local' }),
+        localTimeoutMs
+      );
+      if (localOutcome.timedOut) {
+        localAbortController.abort();
+      }
+    } catch {
+      localAbortController.abort();
+    } finally {
+      storageController.clearLogoutAbortController(localAbortController);
+    }
+  }
+
+  // Scoped cleanup of CTUFLOW auth storage keys (guarded by epoch so newer login isn't wiped)
+  storageController.clearManagedAuthStorage(signOutEpoch);
+
+  const supersededByNewAuth = storageController.getEpoch() !== signOutEpoch;
+  return {
+    remoteRevoked,
+    localCleared: supersededByNewAuth ? true : !storageController.hasStoredAuthSession(),
+    advisory: remoteRevoked ? null : REMOTE_SIGNOUT_UNCONFIRMED_ADVISORY
+  };
+};
+
+let activeSignOutPromise: Promise<SignOutResult> | null = null;
 
 const VALID_SELF_REGISTRATION_ROLES: readonly SelfRegistrationRole[] = [
   'resident',
@@ -263,6 +387,10 @@ export const authService = {
 
   async signIn(email: string, password: string): Promise<{ session: Session | null; user: User | null }> {
     const client = getSupabaseClient();
+    if (activeSignOutPromise) {
+      await activeSignOutPromise;
+    }
+    allowAuthStorageWrites();
     const { data, error } = await client.auth.signInWithPassword({
       email: email.trim(),
       password
@@ -284,6 +412,10 @@ export const authService = {
     needsEmailVerification: boolean;
   }> {
     const client = getSupabaseClient();
+    if (activeSignOutPromise) {
+      await activeSignOutPromise;
+    }
+    allowAuthStorageWrites();
     const trimmedName = input.fullName.trim();
     const trimmedEmail = input.email.trim();
 
@@ -382,15 +514,22 @@ export const authService = {
     }
   },
 
-  async signOut(): Promise<void> {
-    if (!isSupabaseConfigured || !supabase) {
-      return;
+  signOut(options?: ExecuteSignOutOptions): Promise<SignOutResult> {
+    if (activeSignOutPromise) {
+      return activeSignOutPromise;
     }
 
-    const { error } = await supabase.auth.signOut();
-    if (error) {
-      throw new Error(error.message);
-    }
+    const pending = (!isSupabaseConfigured || !supabase
+      ? executeSecureSignOut(null, authStorageController, options)
+      : executeSecureSignOut(supabase, authStorageController, options)
+    ).finally(() => {
+      if (activeSignOutPromise === pending) {
+        activeSignOutPromise = null;
+      }
+    });
+
+    activeSignOutPromise = pending;
+    return pending;
   },
 
   async getProfile(userId: string): Promise<ProfileRow | null> {

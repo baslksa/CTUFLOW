@@ -8,6 +8,7 @@ interface LayoutProps {
   onNavigate?: (view: ViewState) => void;
   userName?: string | null;
   roleLabel?: string | null;
+  signingOut?: boolean;
   onSignOut?: () => void;
   showBackToMenu?: boolean;
   onOpenAdminDashboard?: () => void;
@@ -19,6 +20,7 @@ const Layout: React.FC<LayoutProps> = ({
   onNavigate,
   userName,
   roleLabel,
+  signingOut = false,
   onSignOut,
   showBackToMenu = true,
   onOpenAdminDashboard
@@ -162,10 +164,11 @@ const Layout: React.FC<LayoutProps> = ({
                 {onSignOut && (
                   <button
                     type="button"
+                    disabled={signingOut}
                     onClick={onSignOut}
-                    className="px-3.5 py-2 text-xs font-bold uppercase tracking-wider bg-slate-50 hover:bg-red-50 text-slate-600 hover:text-red-700 rounded-lg transition-all border border-slate-200 hover:border-red-200 shadow-sm"
+                    className="px-3.5 py-2 text-xs font-bold uppercase tracking-wider bg-slate-50 hover:bg-red-50 text-slate-600 hover:text-red-700 rounded-lg transition-all border border-slate-200 hover:border-red-200 shadow-sm disabled:opacity-60"
                   >
-                    Sign Out
+                    {signingOut ? 'Signing Out...' : 'Sign Out'}
                   </button>
                 )}
               </div>

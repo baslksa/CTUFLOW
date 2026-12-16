@@ -18,6 +18,7 @@ const StatusCard: React.FC<{
   onResendVerification?: () => void;
   resending?: boolean;
   onSignOut?: () => void;
+  signingOut?: boolean;
   actionFeedback?: string | null;
   actionError?: string | null;
 }> = ({
@@ -31,6 +32,7 @@ const StatusCard: React.FC<{
   onResendVerification,
   resending = false,
   onSignOut,
+  signingOut = false,
   actionFeedback,
   actionError
 }) => {
@@ -113,10 +115,11 @@ const StatusCard: React.FC<{
             {onSignOut && (
               <button
                 type="button"
+                disabled={signingOut}
                 onClick={onSignOut}
-                className="flex-1 py-3.5 px-5 rounded-2xl font-bold text-xs uppercase tracking-wider bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition-all"
+                className="flex-1 py-3.5 px-5 rounded-2xl font-bold text-xs uppercase tracking-wider bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition-all disabled:opacity-60"
               >
-                Sign Out
+                {signingOut ? 'Signing Out...' : 'Sign Out'}
               </button>
             )}
           </div>
@@ -136,6 +139,7 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
     authLinkError,
     clearAuthLinkError,
     refreshAuthorization,
+    signingOut,
     signOut
   } = useAuth();
 
@@ -206,6 +210,7 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
           resending={resending}
           onRefresh={() => void refreshAuthorization()}
           onSignOut={() => void signOut()}
+          signingOut={signingOut}
           actionFeedback={actionFeedback}
           actionError={actionError ?? authLinkError?.message ?? null}
         />
@@ -225,6 +230,7 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
           tone="amber"
           onRefresh={() => void refreshAuthorization()}
           onSignOut={() => void signOut()}
+          signingOut={signingOut}
         />
       );
 
@@ -237,6 +243,7 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
           details={user?.email ? `Account: ${user.email}` : null}
           tone="red"
           onSignOut={() => void signOut()}
+          signingOut={signingOut}
         />
       );
 
@@ -249,6 +256,7 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
           details={user?.email ? `Account: ${user.email}` : null}
           tone="red"
           onSignOut={() => void signOut()}
+          signingOut={signingOut}
         />
       );
 
@@ -262,6 +270,7 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
           tone="slate"
           onRefresh={() => void refreshAuthorization()}
           onSignOut={() => void signOut()}
+          signingOut={signingOut}
         />
       );
 
@@ -276,6 +285,7 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
           onRefresh={() => void refreshAuthorization()}
           refreshLabel="Retry Verification"
           onSignOut={() => void signOut()}
+          signingOut={signingOut}
         />
       );
 
@@ -295,6 +305,7 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
           tone="red"
           onRefresh={() => void refreshAuthorization()}
           onSignOut={() => void signOut()}
+          signingOut={signingOut}
         />
       );
 
