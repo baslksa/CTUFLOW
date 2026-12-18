@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient, type SupportedStorage } from '@supabase/supabase-js';
 import type { Database } from '../types';
+import { AUTH_SERVICE_UNAVAILABLE_MESSAGE, SafeAuthError } from './authErrorMapper';
 
 export interface AuthStorageLike {
   getItem: (key: string) => string | null;
@@ -355,25 +356,10 @@ const validateSupabaseConfig = (
   url: string,
   publishableKey: string
 ): { valid: boolean; error: string | null } => {
-  if (!url && !publishableKey) {
+  if (!url || !publishableKey) {
     return {
       valid: false,
-      error:
-        'Supabase configuration is missing (VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY).'
-    };
-  }
-
-  if (!url) {
-    return {
-      valid: false,
-      error: 'Supabase URL is missing (VITE_SUPABASE_URL).'
-    };
-  }
-
-  if (!publishableKey) {
-    return {
-      valid: false,
-      error: 'Supabase publishable key is missing (VITE_SUPABASE_PUBLISHABLE_KEY).'
+      error: AUTH_SERVICE_UNAVAILABLE_MESSAGE
     };
   }
 
@@ -382,13 +368,13 @@ const validateSupabaseConfig = (
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return {
         valid: false,
-        error: 'Supabase URL must use http or https protocol.'
+        error: AUTH_SERVICE_UNAVAILABLE_MESSAGE
       };
     }
   } catch {
     return {
       valid: false,
-      error: 'Supabase URL is invalid (VITE_SUPABASE_URL).'
+      error: AUTH_SERVICE_UNAVAILABLE_MESSAGE
     };
   }
 
@@ -414,16 +400,13 @@ if (validation.valid) {
         fetch: authStorageController.fetchWithSignOutAbort
       }
     });
-  } catch (err) {
+  } catch {
     supabaseClient = null;
-    configError =
-      err instanceof Error
-        ? `Failed to initialize Supabase client: ${err.message}`
-        : 'Failed to initialize Supabase client.';
-    console.warn(configError);
+    configError = AUTH_SERVICE_UNAVAILABLE_MESSAGE;
+    console.warn('Authentication service could not be initialized.');
   }
 } else if (configError) {
-  console.warn(configError);
+  console.warn('Authentication service configuration is incomplete.');
 }
 
 export const supabase: SupabaseClient<Database> | null = supabaseClient;
@@ -432,9 +415,7 @@ export const supabaseConfigError: string | null = configError;
 
 export const getSupabaseClient = (): SupabaseClient<Database> => {
   if (!supabaseClient) {
-    throw new Error(
-      configError ?? 'Supabase client is unavailable. Please check your environment configuration.'
-    );
+    throw new SafeAuthError(AUTH_SERVICE_UNAVAILABLE_MESSAGE);
   }
   return supabaseClient;
 };

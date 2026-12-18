@@ -31,6 +31,11 @@ import {
   type SessionIdentity
 } from './inactivityService';
 import { validateNewPassword } from './passwordPolicy';
+import {
+  SafeAuthError,
+  mapAuthCallbackErrorMessage,
+  toSafeAuthError
+} from './authErrorMapper';
 
 export interface SignUpInput {
   email: string;
@@ -372,33 +377,21 @@ export const parseAuthCallbackError = (href?: string): AuthCallbackError | null 
     typeHint = 'signup';
   }
 
-  let message: string;
-  if (
-    errorCode === 'otp_expired' ||
-    descLower.includes('expired') ||
-    descLower.includes('invalid')
-  ) {
-    if (typeHint === 'recovery') {
-      message =
-        'This password reset link is invalid or has expired. Please request a new password reset link.';
-    } else if (typeHint === 'signup') {
-      message =
-        'This email verification link is invalid or has expired. Please request a new verification email.';
-    } else {
-      message =
-        'This authentication link is invalid or has expired. Please request a new verification email or password reset link.';
-    }
-  } else if (normalizedDesc) {
-    message = /[.!?]$/.test(normalizedDesc) ? normalizedDesc : `${normalizedDesc}.`;
-  } else {
-    message =
-      'Authentication link verification failed. Please request a new verification email or password reset link.';
-  }
+  const message = mapAuthCallbackErrorMessage({
+    error,
+    errorCode:
+      errorCode ??
+      (descLower.includes('expired') || descLower.includes('invalid')
+        ? 'otp_expired'
+        : null),
+    typeHint
+  });
 
+  // Never expose arbitrary URL-supplied error_description text in UI state or error banners
   return {
     error,
     errorCode,
-    errorDescription: normalizedDesc || null,
+    errorDescription: null,
     typeHint,
     message
   };
@@ -480,11 +473,15 @@ export const authService = {
       return null;
     }
 
-    const { data, error } = await supabase.auth.getSession();
-    if (error) {
-      throw new Error(error.message);
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (error) {
+        throw toSafeAuthError(error, 'session');
+      }
+      return data.session;
+    } catch (err) {
+      throw toSafeAuthError(err, 'session');
     }
-    return data.session;
   },
 
   onAuthStateChange(
@@ -514,7 +511,7 @@ export const authService = {
       });
 
       if (error) {
-        throw new Error(error.message);
+        throw toSafeAuthError(error, 'sign_in');
       }
 
       if (data.session) {
@@ -523,7 +520,7 @@ export const authService = {
           await executeSecureSignOut(client, authStorageController, {
             expectedIdentity: null
           });
-          throw new Error(SESSION_IDENTITY_UNAVAILABLE_MESSAGE);
+          throw new SafeAuthError(SESSION_IDENTITY_UNAVAILABLE_MESSAGE);
         }
 
         const activityResult = recordFreshLoginActivity(identity);
@@ -531,7 +528,7 @@ export const authService = {
           await executeSecureSignOut(client, authStorageController, {
             expectedIdentity: identity
           });
-          throw new Error(SESSION_STORAGE_UNAVAILABLE_MESSAGE);
+          throw new SafeAuthError(SESSION_STORAGE_UNAVAILABLE_MESSAGE);
         }
       }
 
@@ -539,6 +536,8 @@ export const authService = {
         session: data.session,
         user: data.user
       };
+    } catch (err) {
+      throw toSafeAuthError(err, 'sign_in');
     } finally {
       finishFreshAuth();
     }
@@ -560,22 +559,24 @@ export const authService = {
       const trimmedEmail = input.email.trim();
 
       if (!trimmedName) {
-        throw new Error('Full name is required.');
+        throw new SafeAuthError('Full name is required.');
       }
 
       if (!VALID_SELF_REGISTRATION_ROLES.includes(input.requestedRole)) {
-        throw new Error('Selected role is not permitted for self-registration.');
+        throw new SafeAuthError('Selected role is not permitted for self-registration.');
       }
 
       const passwordCheck = validateNewPassword(input.password);
       if (!passwordCheck.valid) {
-        throw new Error(passwordCheck.error ?? 'Password does not meet security requirements.');
+        throw new SafeAuthError(
+          passwordCheck.error ?? 'Password does not meet security requirements.'
+        );
       }
 
       let metadata: RegistrationMetadata;
       if (input.requestedRole === 'consultant') {
         if (!input.requestedTeam || !isValidDbTeamCode(input.requestedTeam)) {
-          throw new Error('Please select your CTU team.');
+          throw new SafeAuthError('Please select your CTU team.');
         }
         metadata = {
           full_name: trimmedName,
@@ -600,7 +601,7 @@ export const authService = {
       });
 
       if (error) {
-        throw new Error(error.message);
+        throw toSafeAuthError(error, 'sign_up');
       }
 
       const needsEmailVerification = !data.session || !isEmailVerified(data.user);
@@ -610,14 +611,14 @@ export const authService = {
           await executeSecureSignOut(client, authStorageController, {
             expectedIdentity: null
           });
-          throw new Error(SESSION_IDENTITY_UNAVAILABLE_MESSAGE);
+          throw new SafeAuthError(SESSION_IDENTITY_UNAVAILABLE_MESSAGE);
         }
         const activityResult = recordFreshLoginActivity(identity);
         if (!activityResult.ok) {
           await executeSecureSignOut(client, authStorageController, {
             expectedIdentity: identity
           });
-          throw new Error(SESSION_STORAGE_UNAVAILABLE_MESSAGE);
+          throw new SafeAuthError(SESSION_STORAGE_UNAVAILABLE_MESSAGE);
         }
       }
 
@@ -626,6 +627,8 @@ export const authService = {
         session: data.session,
         needsEmailVerification
       };
+    } catch (err) {
+      throw toSafeAuthError(err, 'sign_up');
     } finally {
       finishFreshAuth();
     }
@@ -635,19 +638,23 @@ export const authService = {
     const client = getSupabaseClient();
     const trimmedEmail = email.trim();
     if (!trimmedEmail) {
-      throw new Error('Email address is required to resend verification.');
+      throw new SafeAuthError('Email address is required to resend verification.');
     }
 
-    const { error } = await client.auth.resend({
-      type: 'signup',
-      email: trimmedEmail,
-      options: {
-        emailRedirectTo: getRedirectUrl()
-      }
-    });
+    try {
+      const { error } = await client.auth.resend({
+        type: 'signup',
+        email: trimmedEmail,
+        options: {
+          emailRedirectTo: getRedirectUrl()
+        }
+      });
 
-    if (error) {
-      throw new Error(error.message);
+      if (error) {
+        throw toSafeAuthError(error, 'resend_verification');
+      }
+    } catch (err) {
+      throw toSafeAuthError(err, 'resend_verification');
     }
   },
 
@@ -655,22 +662,28 @@ export const authService = {
     const client = getSupabaseClient();
     const trimmedEmail = email.trim();
     if (!trimmedEmail) {
-      throw new Error('Please enter your email address.');
+      throw new SafeAuthError('Please enter your email address.');
     }
 
-    const { error } = await client.auth.resetPasswordForEmail(trimmedEmail, {
-      redirectTo: getRedirectUrl()
-    });
+    try {
+      const { error } = await client.auth.resetPasswordForEmail(trimmedEmail, {
+        redirectTo: getRedirectUrl()
+      });
 
-    if (error) {
-      throw new Error(error.message);
+      if (error) {
+        throw toSafeAuthError(error, 'password_reset');
+      }
+    } catch (err) {
+      throw toSafeAuthError(err, 'password_reset');
     }
   },
 
   async updatePassword(newPassword: string): Promise<void> {
     const passwordCheck = validateNewPassword(newPassword);
     if (!passwordCheck.valid) {
-      throw new Error(passwordCheck.error ?? 'Password does not meet security requirements.');
+      throw new SafeAuthError(
+        passwordCheck.error ?? 'Password does not meet security requirements.'
+      );
     }
 
     const client = getSupabaseClient();
@@ -681,12 +694,12 @@ export const authService = {
       });
 
       if (error) {
-        throw new Error(error.message);
+        throw toSafeAuthError(error, 'update_password');
       }
 
       const { data: sessionData, error: sessionError } = await client.auth.getSession();
       if (sessionError) {
-        throw new Error(sessionError.message);
+        throw toSafeAuthError(sessionError, 'session');
       }
 
       if (sessionData.session) {
@@ -695,7 +708,7 @@ export const authService = {
           await executeSecureSignOut(client, authStorageController, {
             expectedIdentity: null
           });
-          throw new Error(SESSION_IDENTITY_UNAVAILABLE_MESSAGE);
+          throw new SafeAuthError(SESSION_IDENTITY_UNAVAILABLE_MESSAGE);
         }
 
         const activityResult = recordFreshLoginActivity(identity);
@@ -703,9 +716,11 @@ export const authService = {
           await executeSecureSignOut(client, authStorageController, {
             expectedIdentity: identity
           });
-          throw new Error(SESSION_STORAGE_UNAVAILABLE_MESSAGE);
+          throw new SafeAuthError(SESSION_STORAGE_UNAVAILABLE_MESSAGE);
         }
       }
+    } catch (err) {
+      throw toSafeAuthError(err, 'update_password');
     } finally {
       finishFreshAuth();
     }
@@ -745,39 +760,51 @@ export const authService = {
 
   async getProfile(userId: string): Promise<ProfileRow | null> {
     const client = getSupabaseClient();
-    const { data, error } = await client
-      .from('profiles')
-      .select('*')
-      .eq('id', userId)
-      .maybeSingle();
+    try {
+      const { data, error } = await client
+        .from('profiles')
+        .select('*')
+        .eq('id', userId)
+        .maybeSingle();
 
-    if (error) {
-      throw new Error(error.message);
+      if (error) {
+        throw toSafeAuthError(error, 'authorization');
+      }
+
+      return data;
+    } catch (err) {
+      throw toSafeAuthError(err, 'authorization');
     }
-
-    return data;
   },
 
   async getCurrentUserRole(): Promise<UserRole | null> {
     const client = getSupabaseClient();
-    const { data, error } = await client.rpc('current_user_role');
+    try {
+      const { data, error } = await client.rpc('current_user_role');
 
-    if (error) {
-      throw new Error(error.message);
+      if (error) {
+        throw toSafeAuthError(error, 'authorization');
+      }
+
+      return isValidUserRole(data) ? data : null;
+    } catch (err) {
+      throw toSafeAuthError(err, 'authorization');
     }
-
-    return isValidUserRole(data) ? data : null;
   },
 
   async getCurrentConsultantTeam(): Promise<DbTeamCode | null> {
     const client = getSupabaseClient();
-    const { data, error } = await client.rpc('current_consultant_team');
+    try {
+      const { data, error } = await client.rpc('current_consultant_team');
 
-    if (error) {
-      throw new Error(error.message);
+      if (error) {
+        throw toSafeAuthError(error, 'authorization');
+      }
+
+      return isValidDbTeamCode(data) ? data : null;
+    } catch (err) {
+      throw toSafeAuthError(err, 'authorization');
     }
-
-    return isValidDbTeamCode(data) ? data : null;
   },
 
   async fetchAuthorizationSnapshot(userId: string): Promise<AuthorizationSnapshot> {

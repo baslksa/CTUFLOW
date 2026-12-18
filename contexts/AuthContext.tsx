@@ -41,9 +41,12 @@ import {
 import {
   hasPersistedAuthSession,
   isAuthStorageWriteBlocked,
-  isSupabaseConfigured,
-  supabaseConfigError
+  isSupabaseConfigured
 } from '../services/supabase';
+import {
+  AUTH_SERVICE_UNAVAILABLE_MESSAGE,
+  mapAuthError
+} from '../services/authErrorMapper';
 import type { DbTeamCode, ProfileRow, UserRole, VerifyAuthorizationResult } from '../types';
 
 export type AccountStatus =
@@ -170,7 +173,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     isSupabaseConfigured ? 'loading' : 'config_unavailable'
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(
-    isSupabaseConfigured ? null : supabaseConfigError
+    isSupabaseConfigured ? null : AUTH_SERVICE_UNAVAILABLE_MESSAGE
   );
   const [authLinkError, setAuthLinkError] = useState<AuthCallbackError | null>(() =>
     parseAuthCallbackError()
@@ -348,8 +351,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setSignOutAdvisory(result.advisory);
           }
           return result;
-        } catch (err) {
-          console.error('Sign out error:', err);
+        } catch {
+          console.error('Sign out failed.');
           const fallbackResult: SignOutResult = {
             remoteRevoked: false,
             localCleared: !hasPersistedAuthSession(),
@@ -412,9 +415,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setSession(null);
         setUser(null);
         setAccountStatus('config_unavailable');
-        setErrorMessage(
-          supabaseConfigError ?? 'Supabase authentication service is unavailable.'
-        );
+        setErrorMessage(AUTH_SERVICE_UNAVAILABLE_MESSAGE);
         setLoading(false);
         return;
       }
@@ -653,11 +654,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
         clearAuthorizationState();
         setAccountStatus('service_error');
-        setErrorMessage(
-          err instanceof Error
-            ? err.message
-            : 'Unable to reach the authentication service.'
-        );
+        setErrorMessage(mapAuthError(err, 'authorization'));
         setLoading(false);
       }
     },
@@ -667,7 +664,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshAuthorization = useCallback(async () => {
     if (!isSupabaseConfigured) {
       setAccountStatus('config_unavailable');
-      setErrorMessage(supabaseConfigError);
+      setErrorMessage(AUTH_SERVICE_UNAVAILABLE_MESSAGE);
       setLoading(false);
       return;
     }
@@ -718,9 +715,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       clearAuthorizationState();
       setAccountStatus('service_error');
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Unable to refresh authentication status.'
-      );
+      setErrorMessage(mapAuthError(err, 'authorization'));
       setLoading(false);
     }
   }, [bumpSessionEpoch, clearAuthorizationState, resolveAuthorization]);
@@ -729,9 +724,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!isSupabaseConfigured) {
       clearAuthorizationState();
       setAccountStatus('config_unavailable');
-      const msg = supabaseConfigError ?? 'Supabase service is unavailable.';
-      setErrorMessage(msg);
-      return { authorized: false, role: null, team: null, error: msg };
+      setErrorMessage(AUTH_SERVICE_UNAVAILABLE_MESSAGE);
+      return { authorized: false, role: null, team: null, error: AUTH_SERVICE_UNAVAILABLE_MESSAGE };
     }
 
     if (signingOutRef.current || isAuthStorageWriteBlocked()) {
@@ -989,9 +983,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error: denialError ?? 'Authorization could not be verified.'
       };
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Unable to verify connection to Supabase.';
-      return { authorized: false, role: null, team: null, error: msg };
+      return {
+        authorized: false,
+        role: null,
+        team: null,
+        error: mapAuthError(err, 'authorization')
+      };
     }
   }, [bumpSessionEpoch, clearAuthorizationState, signOut]);
 
@@ -1004,7 +1001,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     if (!isSupabaseConfigured) {
       setAccountStatus('config_unavailable');
-      setErrorMessage(supabaseConfigError);
+      setErrorMessage(AUTH_SERVICE_UNAVAILABLE_MESSAGE);
       setLoading(false);
       return;
     }
@@ -1079,9 +1076,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cleanHandledAuthUrlParams();
         clearAuthorizationState();
         setAccountStatus('service_error');
-        setErrorMessage(
-          err instanceof Error ? err.message : 'Failed to restore authentication session.'
-        );
+        setErrorMessage(mapAuthError(err, 'session'));
         setLoading(false);
       });
 

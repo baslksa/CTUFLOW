@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { authService } from '../services/authService';
+import {
+  AUTH_SERVICE_UNAVAILABLE_MESSAGE,
+  mapAuthError
+} from '../services/authErrorMapper';
 import AuthView from './AuthView';
 
 interface AccountStatusGateProps {
@@ -157,9 +161,7 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
       await authService.resendVerificationEmail(user.email);
       setActionFeedback(`Verification email sent to ${user.email}.`);
     } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : 'Unable to resend verification email.'
-      );
+      setActionError(mapAuthError(err, 'resend_verification'));
     } finally {
       setResending(false);
     }
@@ -186,8 +188,8 @@ const AccountStatusGate: React.FC<AccountStatusGateProps> = ({ children }) => {
         <StatusCard
           badge="Service Unavailable"
           title="Authentication Service Unavailable"
-          description="CTUFLOW requires an active Supabase connection for authentication and clinical authorization. Access is blocked until configuration is restored."
-          details={errorMessage}
+          description="CTUFLOW is temporarily unable to connect to the authentication service. Access is blocked until service availability is restored."
+          details={AUTH_SERVICE_UNAVAILABLE_MESSAGE}
           tone="red"
         />
       );

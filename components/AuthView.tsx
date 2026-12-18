@@ -3,6 +3,10 @@ import { DB_TO_FRONTEND_TEAM, PASSWORD_MIN_LENGTH } from '../constants';
 import { useAuth } from '../contexts/AuthContext';
 import { authService } from '../services/authService';
 import {
+  AUTH_RESEND_GENERIC_CONFIRMATION_MESSAGE,
+  mapAuthError
+} from '../services/authErrorMapper';
+import {
   doPasswordsMatch,
   evaluatePasswordPolicy,
   validateNewPassword,
@@ -211,9 +215,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
       setPassword('');
       setShowPassword(false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to sign in. Please check your credentials.'
-      );
+      setError(mapAuthError(err, 'sign_in'));
     } finally {
       setSubmitting(false);
     }
@@ -282,9 +284,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
         );
       }
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to create account. Please try again.'
-      );
+      setError(mapAuthError(err, 'sign_up'));
     } finally {
       setSubmitting(false);
     }
@@ -298,11 +298,9 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
 
     try {
       await authService.resendVerificationEmail(pendingVerificationEmail);
-      setInfoMessage(`Verification email resent to ${pendingVerificationEmail}.`);
+      setInfoMessage(AUTH_RESEND_GENERIC_CONFIRMATION_MESSAGE);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to resend verification email.'
-      );
+      setError(mapAuthError(err, 'resend_verification'));
     } finally {
       setResending(false);
     }
@@ -328,9 +326,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
         'If an account exists for that email address, a password reset link has been sent.'
       );
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to request password reset.'
-      );
+      setError(mapAuthError(err, 'password_reset'));
     } finally {
       setSubmitting(false);
     }
@@ -353,13 +349,9 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setSubmitting(true);
     try {
       await authService.resendVerificationEmail(trimmedEmail);
-      setInfoMessage(
-        `Verification email sent to ${trimmedEmail}. Please check your inbox and follow the new link.`
-      );
+      setInfoMessage(AUTH_RESEND_GENERIC_CONFIRMATION_MESSAGE);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to resend verification email.'
-      );
+      setError(mapAuthError(err, 'resend_verification'));
     } finally {
       setSubmitting(false);
     }
@@ -392,9 +384,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
       await refreshAuthorization();
       setInfoMessage('Your password has been updated.');
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to update password.'
-      );
+      setError(mapAuthError(err, 'update_password'));
     } finally {
       setSubmitting(false);
     }
