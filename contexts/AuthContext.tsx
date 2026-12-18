@@ -70,7 +70,23 @@ export interface SignOutOptions {
   reason?: SignOutReason;
   expectedIdentity?: SessionIdentity | null;
   expectedAuthSeq?: number;
+  expectedSessionEpoch?: number;
 }
+
+interface CommittedAuthorizationSummary {
+  status: AccountStatus;
+  role: UserRole | null;
+  team: DbTeamCode | null;
+}
+
+const hasAuthIdentityChanged = (
+  prevUserId: string | null,
+  prevIdentity: SessionIdentity | null,
+  nextUserId: string | null,
+  nextIdentity: SessionIdentity | null
+): boolean =>
+  prevUserId !== nextUserId ||
+  (prevIdentity?.sessionId ?? null) !== (nextIdentity?.sessionId ?? null);
 
 const getNoticeForSignOutReason = (
   reason: SignOutReason
@@ -170,8 +186,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     detectRecoveryInUrl()
   );
 
-  // Incremented on every session/user change or sign-out so stale async responses are discarded
+  // Discards superseded resolveAuthorization() responses (routine revalidation)
   const authRequestIdRef = useRef<number>(0);
+  // Incremented ONLY on genuine sign-out, session loss, account switch, or session_id change
+  const sessionEpochRef = useRef<number>(0);
+  // Monotonic ordering across all DB authorization snapshots (prevents stale overrides)
+  const authSnapshotSeqRef = useRef<number>(0);
+  const latestCommittedSnapshotSeqRef = useRef<number>(0);
+  const latestCommittedAuthRef = useRef<CommittedAuthorizationSummary | null>(null);
   const currentUserIdRef = useRef<string | null>(null);
   const currentIdentityRef = useRef<SessionIdentity | null>(null);
   const sessionRef = useRef<Session | null>(null);
@@ -185,6 +207,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
   // Authoritative synchronous ref preventing stale closures across recovery transitions & background events
   const isPasswordRecoveryRef = useRef<boolean>(isPasswordRecovery);
+
+  const bumpSessionEpoch = useCallback(() => {
+    sessionEpochRef.current += 1;
+    // Advance committed snapshot watermark so pre-transition DB reads can never commit later
+    latestCommittedSnapshotSeqRef.current = ++authSnapshotSeqRef.current;
+    latestCommittedAuthRef.current = null;
+  }, []);
 
   const setPasswordRecoveryMode = useCallback((active: boolean) => {
     isPasswordRecoveryRef.current = active;
@@ -204,6 +233,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const clearAuthorizationState = useCallback(() => {
+    latestCommittedAuthRef.current = null;
     setProfile(null);
     setAuthorizedRole(null);
     setAuthorizedTeam(null);
@@ -228,6 +258,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (
         options?.expectedAuthSeq !== undefined &&
         options.expectedAuthSeq !== authRequestIdRef.current
+      ) {
+        return {
+          remoteRevoked: false,
+          localCleared: false,
+          advisory: null,
+          skippedDueToSessionChange: true
+        };
+      }
+
+      if (
+        options?.expectedSessionEpoch !== undefined &&
+        options.expectedSessionEpoch !== sessionEpochRef.current
       ) {
         return {
           remoteRevoked: false,
@@ -274,6 +316,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       freshEmailVerificationCallbackRef.current = false;
       hasSignedOutOnceRef.current = true;
+      bumpSessionEpoch();
       const signOutSeq = ++authRequestIdRef.current;
       signingOutRef.current = true;
       setSigningOut(true);
@@ -328,7 +371,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       signOutPromiseRef.current = pendingSignOut;
       return pendingSignOut;
     },
-    [clearAuthorizationState, setPasswordRecoveryMode]
+    [bumpSessionEpoch, clearAuthorizationState, setPasswordRecoveryMode]
   );
 
   const continueSession = useCallback(() => {
@@ -384,6 +427,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (!targetSession || !targetSession.user) {
+        if (currentUserIdRef.current !== null || currentIdentityRef.current !== null) {
+          bumpSessionEpoch();
+          currentUserIdRef.current = null;
+          currentIdentityRef.current = null;
+          sessionRef.current = null;
+        }
         clearAuthorizationState();
         setAccountStatus('signed_out');
         setErrorMessage(null);
@@ -418,12 +467,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
+      if (
+        hasAuthIdentityChanged(
+          currentUserIdRef.current,
+          currentIdentityRef.current,
+          activeUser.id,
+          sessionIdentity
+        )
+      ) {
+        bumpSessionEpoch();
+      }
+      const resolveSessionEpoch = sessionEpochRef.current;
+      currentUserIdRef.current = activeUser.id;
       currentIdentityRef.current = sessionIdentity;
+      sessionRef.current = targetSession;
+
       if (!tryConsumeFreshEmailVerificationActivity(targetSession)) {
         void signOut({
           reason: 'storage_unavailable',
           expectedIdentity: sessionIdentity,
-          expectedAuthSeq: requestId
+          expectedAuthSeq: requestId,
+          expectedSessionEpoch: resolveSessionEpoch
         });
         return;
       }
@@ -433,7 +497,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         void signOut({
           reason: 'inactivity',
           expectedIdentity: sessionIdentity,
-          expectedAuthSeq: requestId
+          expectedAuthSeq: requestId,
+          expectedSessionEpoch: resolveSessionEpoch
         });
         return;
       }
@@ -441,10 +506,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setLoading(true);
       setErrorMessage(null);
 
+      const snapshotSeq = ++authSnapshotSeqRef.current;
+
       try {
         const snapshot = await authService.fetchAuthorizationSnapshot(activeUser.id);
 
-        if (requestId !== authRequestIdRef.current || isAuthStorageWriteBlocked()) {
+        if (
+          requestId !== authRequestIdRef.current ||
+          sessionEpochRef.current !== resolveSessionEpoch ||
+          isAuthStorageWriteBlocked() ||
+          !currentIdentityRef.current ||
+          !isSameSessionIdentity(currentIdentityRef.current, sessionIdentity)
+        ) {
+          return;
+        }
+
+        // Discard superseded DB snapshot so it can never override a newer confirmed permission change
+        if (snapshotSeq < latestCommittedSnapshotSeqRef.current) {
           return;
         }
 
@@ -452,6 +530,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         if (!fetchedProfile) {
           clearAuthorizationState();
+          latestCommittedSnapshotSeqRef.current = snapshotSeq;
+          latestCommittedAuthRef.current = {
+            status: 'missing_profile',
+            role: null,
+            team: null
+          };
           setAccountStatus('missing_profile');
           setLoading(false);
           return;
@@ -461,6 +545,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setProfile(fetchedProfile);
 
         if (fetchedProfile.approval_status === 'pending') {
+          latestCommittedSnapshotSeqRef.current = snapshotSeq;
+          latestCommittedAuthRef.current = {
+            status: 'pending_approval',
+            role: null,
+            team: null
+          };
           setAuthorizedRole(null);
           setAuthorizedTeam(null);
           setAccountStatus('pending_approval');
@@ -469,6 +559,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         if (fetchedProfile.approval_status === 'rejected') {
+          latestCommittedSnapshotSeqRef.current = snapshotSeq;
+          latestCommittedAuthRef.current = {
+            status: 'rejected',
+            role: null,
+            team: null
+          };
           setAuthorizedRole(null);
           setAuthorizedTeam(null);
           setAccountStatus('rejected');
@@ -480,6 +576,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           fetchedProfile.approval_status === 'suspended' ||
           !fetchedProfile.is_active
         ) {
+          latestCommittedSnapshotSeqRef.current = snapshotSeq;
+          latestCommittedAuthRef.current = {
+            status: 'suspended',
+            role: null,
+            team: null
+          };
           setAuthorizedRole(null);
           setAuthorizedTeam(null);
           setAccountStatus('suspended');
@@ -500,31 +602,55 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             void signOut({
               reason: mapInvalidStatusToSignOutReason(postFetchCheck.status),
               expectedIdentity: sessionIdentity,
-              expectedAuthSeq: requestId
+              expectedAuthSeq: requestId,
+              expectedSessionEpoch: resolveSessionEpoch
             });
             return;
           }
 
+          const resolvedTeam =
+            snapshot.authorizedRole === 'consultant' ? snapshot.authorizedTeam : null;
+          latestCommittedSnapshotSeqRef.current = snapshotSeq;
+          latestCommittedAuthRef.current = {
+            status: 'approved_active',
+            role: snapshot.authorizedRole,
+            team: resolvedTeam
+          };
           setAuthorizedRole(snapshot.authorizedRole);
-          setAuthorizedTeam(
-            snapshot.authorizedRole === 'consultant' ? snapshot.authorizedTeam : null
-          );
+          setAuthorizedTeam(resolvedTeam);
           setAccountStatus('approved_active');
           setLoading(false);
           return;
         }
 
         // Role verification failed or mismatched — block access safely
+        latestCommittedSnapshotSeqRef.current = snapshotSeq;
+        latestCommittedAuthRef.current = {
+          status: 'service_error',
+          role: null,
+          team: null
+        };
         setAuthorizedRole(null);
         setAuthorizedTeam(null);
         setAccountStatus('service_error');
         setErrorMessage('Unable to verify account authorization with the database.');
         setLoading(false);
       } catch (err) {
-        if (requestId !== authRequestIdRef.current || isAuthStorageWriteBlocked()) {
+        if (
+          requestId !== authRequestIdRef.current ||
+          sessionEpochRef.current !== resolveSessionEpoch ||
+          isAuthStorageWriteBlocked() ||
+          snapshotSeq < latestCommittedSnapshotSeqRef.current
+        ) {
           return;
         }
 
+        latestCommittedSnapshotSeqRef.current = snapshotSeq;
+        latestCommittedAuthRef.current = {
+          status: 'service_error',
+          role: null,
+          team: null
+        };
         clearAuthorizationState();
         setAccountStatus('service_error');
         setErrorMessage(
@@ -535,7 +661,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLoading(false);
       }
     },
-    [clearAuthorizationState, signOut, tryConsumeFreshEmailVerificationActivity]
+    [bumpSessionEpoch, clearAuthorizationState, signOut, tryConsumeFreshEmailVerificationActivity]
   );
 
   const refreshAuthorization = useCallback(async () => {
@@ -563,9 +689,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ) {
         return;
       }
+      const nextUserId = latestSession?.user?.id ?? null;
+      const nextIdentity = extractSessionIdentity(latestSession);
+      if (
+        hasAuthIdentityChanged(
+          currentUserIdRef.current,
+          currentIdentityRef.current,
+          nextUserId,
+          nextIdentity
+        )
+      ) {
+        bumpSessionEpoch();
+        clearAuthorizationState();
+      }
       sessionRef.current = latestSession;
-      currentUserIdRef.current = latestSession?.user?.id ?? null;
-      currentIdentityRef.current = extractSessionIdentity(latestSession);
+      currentUserIdRef.current = nextUserId;
+      currentIdentityRef.current = nextIdentity;
       setSession(latestSession);
       setUser(latestSession?.user ?? null);
       await resolveAuthorization(latestSession, isPasswordRecoveryRef.current);
@@ -584,7 +723,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
       setLoading(false);
     }
-  }, [clearAuthorizationState, resolveAuthorization]);
+  }, [bumpSessionEpoch, clearAuthorizationState, resolveAuthorization]);
 
   const verifyAuthorizationBeforeAction = useCallback(async (): Promise<VerifyAuthorizationResult> => {
     if (!isSupabaseConfigured) {
@@ -615,14 +754,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
-    const actionSeq = authRequestIdRef.current;
+    // Bind verification strictly to sessionEpochRef (never to resolveAuthorization's request counter)
+    const actionSessionEpoch = sessionEpochRef.current;
+    const initialUserId = currentUserIdRef.current ?? sessionRef.current?.user?.id ?? null;
+    const initialIdentity =
+      currentIdentityRef.current ?? extractSessionIdentity(sessionRef.current);
 
     try {
       await waitForFreshAuthInitialization();
       const latestSession = await authService.getSession();
       if (
         signingOutRef.current ||
-        authRequestIdRef.current !== actionSeq ||
+        sessionEpochRef.current !== actionSessionEpoch ||
         isAuthStorageWriteBlocked()
       ) {
         return {
@@ -633,14 +776,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
-      const sessionIdentity = extractSessionIdentity(latestSession);
-      sessionRef.current = latestSession;
-      currentUserIdRef.current = latestSession?.user?.id ?? null;
-      currentIdentityRef.current = sessionIdentity;
-      setSession(latestSession);
-      setUser(latestSession?.user ?? null);
-
       if (!latestSession?.user) {
+        bumpSessionEpoch();
+        currentUserIdRef.current = null;
+        currentIdentityRef.current = null;
+        sessionRef.current = null;
+        setSession(null);
+        setUser(null);
         clearAuthorizationState();
         setAccountStatus('signed_out');
         return {
@@ -650,6 +792,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           error: 'Your session has expired. Please sign in again.'
         };
       }
+
+      const sessionIdentity = extractSessionIdentity(latestSession);
+      if (
+        (initialUserId !== null && latestSession.user.id !== initialUserId) ||
+        (initialIdentity !== null &&
+          sessionIdentity !== null &&
+          !isSameSessionIdentity(initialIdentity, sessionIdentity)) ||
+        (initialIdentity !== null && sessionIdentity === null)
+      ) {
+        return {
+          authorized: false,
+          role: null,
+          team: null,
+          error: 'Your session has ended. Please sign in again.'
+        };
+      }
+
+      sessionRef.current = latestSession;
+      currentUserIdRef.current = latestSession.user.id;
+      currentIdentityRef.current = sessionIdentity;
+      setSession(latestSession);
+      setUser(latestSession.user);
 
       if (!isEmailVerified(latestSession.user)) {
         clearAuthorizationState();
@@ -665,7 +829,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!sessionIdentity) {
         void signOut({
           reason: 'session_identity_unavailable',
-          expectedAuthSeq: actionSeq
+          expectedSessionEpoch: actionSessionEpoch
         });
         return {
           authorized: false,
@@ -681,7 +845,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         void signOut({
           reason,
           expectedIdentity: sessionIdentity,
-          expectedAuthSeq: actionSeq
+          expectedSessionEpoch: actionSessionEpoch
         });
         return {
           authorized: false,
@@ -691,11 +855,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
+      const snapshotSeq = ++authSnapshotSeqRef.current;
       const snapshot = await authService.fetchAuthorizationSnapshot(latestSession.user.id);
       if (
         signingOutRef.current ||
-        authRequestIdRef.current !== actionSeq ||
-        isAuthStorageWriteBlocked()
+        sessionEpochRef.current !== actionSessionEpoch ||
+        isAuthStorageWriteBlocked() ||
+        !currentIdentityRef.current ||
+        !isSameSessionIdentity(currentIdentityRef.current, sessionIdentity)
       ) {
         return {
           authorized: false,
@@ -706,69 +873,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const fetchedProfile = snapshot.profile;
+      let nextStatus: AccountStatus;
+      let nextRole: UserRole | null = null;
+      let nextTeam: DbTeamCode | null = null;
+      let denialError: string | null = null;
 
       if (!fetchedProfile) {
-        clearAuthorizationState();
-        setAccountStatus('missing_profile');
-        return {
-          authorized: false,
-          role: null,
-          team: null,
-          error: 'Account profile could not be verified.'
-        };
-      }
-
-      setProfile(fetchedProfile);
-
-      if (fetchedProfile.approval_status === 'pending') {
-        setAuthorizedRole(null);
-        setAuthorizedTeam(null);
-        setAccountStatus('pending_approval');
-        return {
-          authorized: false,
-          role: null,
-          team: null,
-          error: 'Account is pending administrator approval.'
-        };
-      }
-
-      if (fetchedProfile.approval_status === 'rejected') {
-        setAuthorizedRole(null);
-        setAuthorizedTeam(null);
-        setAccountStatus('rejected');
-        return {
-          authorized: false,
-          role: null,
-          team: null,
-          error: 'Account registration was declined.'
-        };
-      }
-
-      if (fetchedProfile.approval_status === 'suspended' || !fetchedProfile.is_active) {
-        setAuthorizedRole(null);
-        setAuthorizedTeam(null);
-        setAccountStatus('suspended');
-        return {
-          authorized: false,
-          role: null,
-          team: null,
-          error: 'Account is suspended or inactive.'
-        };
-      }
-
-      if (
+        nextStatus = 'missing_profile';
+        denialError = 'Account profile could not be verified.';
+      } else if (fetchedProfile.approval_status === 'pending') {
+        nextStatus = 'pending_approval';
+        denialError = 'Account is pending administrator approval.';
+      } else if (fetchedProfile.approval_status === 'rejected') {
+        nextStatus = 'rejected';
+        denialError = 'Account registration was declined.';
+      } else if (fetchedProfile.approval_status === 'suspended' || !fetchedProfile.is_active) {
+        nextStatus = 'suspended';
+        denialError = 'Account is suspended or inactive.';
+      } else if (
         fetchedProfile.approval_status === 'approved' &&
         fetchedProfile.is_active &&
         isValidUserRole(snapshot.authorizedRole) &&
         snapshot.authorizedRole === fetchedProfile.role
       ) {
+        nextStatus = 'approved_active';
+        nextRole = snapshot.authorizedRole;
+        nextTeam = snapshot.authorizedRole === 'consultant' ? snapshot.authorizedTeam : null;
+      } else {
+        nextStatus = 'service_error';
+        denialError = 'Unable to verify account authorization with the database.';
+      }
+
+      // Always re-verify inactivity metadata integrity before permitting any clinical action
+      if (nextStatus === 'approved_active') {
         const postFetchCheck = validatePersistedActivity(sessionIdentity);
         if (postFetchCheck.status !== 'valid') {
           const reason = mapInvalidStatusToSignOutReason(postFetchCheck.status);
           void signOut({
             reason,
             expectedIdentity: sessionIdentity,
-            expectedAuthSeq: actionSeq
+            expectedSessionEpoch: actionSessionEpoch
           });
           return {
             authorized: false,
@@ -777,31 +921,79 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             error: getNoticeForSignOutReason(reason).message ?? SESSION_REAUTH_REQUIRED_MESSAGE
           };
         }
+      }
 
-        const nextTeam =
-          snapshot.authorizedRole === 'consultant' ? snapshot.authorizedTeam : null;
-        setAuthorizedRole(snapshot.authorizedRole);
-        setAuthorizedTeam(nextTeam);
-        setAccountStatus('approved_active');
+      // Prevent a stale snapshot from overriding a newer confirmed suspension, revocation, or reassignment
+      if (snapshotSeq < latestCommittedSnapshotSeqRef.current) {
+        const committed = latestCommittedAuthRef.current;
+        if (
+          committed &&
+          committed.status === 'approved_active' &&
+          nextStatus === 'approved_active' &&
+          committed.role === nextRole &&
+          committed.team === nextTeam
+        ) {
+          return {
+            authorized: true,
+            role: nextRole,
+            team: nextTeam
+          };
+        }
+        return {
+          authorized: false,
+          role: null,
+          team: null,
+          error: 'Your account permissions have changed. Please refresh and try again.'
+        };
+      }
+
+      latestCommittedSnapshotSeqRef.current = snapshotSeq;
+      latestCommittedAuthRef.current = {
+        status: nextStatus,
+        role: nextRole,
+        team: nextTeam
+      };
+
+      if (!fetchedProfile) {
+        clearAuthorizationState();
+        setAccountStatus('missing_profile');
+        return {
+          authorized: false,
+          role: null,
+          team: null,
+          error: denialError ?? 'Account profile could not be verified.'
+        };
+      }
+
+      setProfile(fetchedProfile);
+      setAuthorizedRole(nextRole);
+      setAuthorizedTeam(nextTeam);
+      setAccountStatus(nextStatus);
+
+      if (nextStatus === 'approved_active' && nextRole) {
         return {
           authorized: true,
-          role: snapshot.authorizedRole,
+          role: nextRole,
           team: nextTeam
         };
       }
 
-      setAuthorizedRole(null);
-      setAuthorizedTeam(null);
-      setAccountStatus('service_error');
-      const mismatchMsg = 'Unable to verify account authorization with the database.';
-      setErrorMessage(mismatchMsg);
-      return { authorized: false, role: null, team: null, error: mismatchMsg };
+      if (nextStatus === 'service_error') {
+        setErrorMessage(denialError ?? 'Unable to verify account authorization with the database.');
+      }
+
+      return {
+        authorized: false,
+        role: null,
+        team: null,
+        error: denialError ?? 'Authorization could not be verified.'
+      };
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Unable to verify connection to Supabase.';
       return { authorized: false, role: null, team: null, error: msg };
     }
-  }, [clearAuthorizationState, signOut]);
+  }, [bumpSessionEpoch, clearAuthorizationState, signOut]);
 
   const clearPasswordRecovery = useCallback(() => {
     setPasswordRecoveryMode(false);
@@ -819,6 +1011,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     let isMounted = true;
     const initialMountSeq = authRequestIdRef.current;
+    const initialSessionEpoch = sessionEpochRef.current;
 
     // 1. Initial session restoration
     authService
@@ -827,6 +1020,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (
           !isMounted ||
           authRequestIdRef.current !== initialMountSeq ||
+          sessionEpochRef.current !== initialSessionEpoch ||
           isAuthStorageWriteBlocked()
         ) {
           return;
@@ -842,7 +1036,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (!initialIdentity) {
             void signOut({
               reason: 'session_identity_unavailable',
-              expectedAuthSeq: initialMountSeq
+              expectedSessionEpoch: initialSessionEpoch
             });
             return;
           }
@@ -851,7 +1045,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             void signOut({
               reason: 'storage_unavailable',
               expectedIdentity: initialIdentity,
-              expectedAuthSeq: initialMountSeq
+              expectedSessionEpoch: initialSessionEpoch
             });
             return;
           }
@@ -860,7 +1054,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             void signOut({
               reason: 'inactivity',
               expectedIdentity: initialIdentity,
-              expectedAuthSeq: initialMountSeq
+              expectedSessionEpoch: initialSessionEpoch
             });
             return;
           }
@@ -877,6 +1071,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (
           !isMounted ||
           authRequestIdRef.current !== initialMountSeq ||
+          sessionEpochRef.current !== initialSessionEpoch ||
           isAuthStorageWriteBlocked()
         ) {
           return;
@@ -906,6 +1101,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         freshEmailVerificationCallbackRef.current = false;
         setSessionWarningVisible(false);
         setSessionWarningRemainingSeconds(0);
+        bumpSessionEpoch();
         authRequestIdRef.current += 1;
         currentUserIdRef.current = null;
         currentIdentityRef.current = null;
@@ -947,10 +1143,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const previousIdentity = currentIdentityRef.current;
       const userChanged = nextUserId !== previousUserId;
       const sessionChanged =
-        Boolean(previousIdentity && nextIdentity) &&
-        !isSameSessionIdentity(previousIdentity, nextIdentity);
+        (previousIdentity?.sessionId ?? null) !== (nextIdentity?.sessionId ?? null);
+      const identityChanged = hasAuthIdentityChanged(
+        previousUserId,
+        previousIdentity,
+        nextUserId,
+        nextIdentity
+      );
       const identityChangedFromActiveUser =
-        previousUserId !== null && (nextUserId !== previousUserId || sessionChanged);
+        previousUserId !== null && (userChanged || sessionChanged);
+
+      if (identityChanged) {
+        bumpSessionEpoch();
+      }
 
       sessionRef.current = nextSession;
       currentUserIdRef.current = nextUserId;
@@ -958,7 +1163,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSession(nextSession);
       setUser(nextSession.user ?? null);
 
-      if (userChanged || sessionChanged) {
+      if (identityChanged) {
         clearAuthorizationState();
       }
 
