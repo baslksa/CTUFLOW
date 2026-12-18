@@ -23,6 +23,24 @@ export const CTU_ORDER: CTUTeam[] = [
 // 2 days in milliseconds (2 * 24 * 60 * 60 * 1000)
 export const RETENTION_PERIOD_MS = 172800000;
 
+// Session inactivity timeout & warning configuration (Phase G3.2 / G3.2.1)
+export const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+export const INACTIVITY_WARNING_DURATION_MS = 60 * 1000; // 60 seconds
+export const INACTIVITY_WARNING_THRESHOLD_MS =
+  INACTIVITY_TIMEOUT_MS - INACTIVITY_WARNING_DURATION_MS; // 29 minutes
+export const INACTIVITY_METADATA_VERSION = 2;
+export const INACTIVITY_MAX_FUTURE_SKEW_MS = 5 * 1000; // 5 seconds clock-skew allowance
+export const INACTIVITY_STORAGE_KEY = 'ctuflow-session-activity';
+export const INACTIVITY_CHANNEL_NAME = 'ctuflow-session-activity';
+export const INACTIVITY_LOGOUT_MESSAGE =
+  'You have been signed out due to 30 minutes of inactivity. Please sign in again to continue.';
+export const SESSION_REAUTH_REQUIRED_MESSAGE =
+  'Your session could not be verified and you have been signed out for security. Please sign in again to continue.';
+export const SESSION_IDENTITY_UNAVAILABLE_MESSAGE =
+  'Your authentication session identity could not be verified safely. Please sign in again to continue.';
+export const SESSION_STORAGE_UNAVAILABLE_MESSAGE =
+  'Browser session storage is unavailable, so automatic inactivity protection cannot be maintained. Please enable storage and sign in again.';
+
 // ============================================================================
 // Phase 6 Database-to-Frontend Mapping Constants & Helpers
 // ============================================================================

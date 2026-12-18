@@ -5,6 +5,7 @@ import AdminDashboardView from './components/AdminDashboardView';
 import AdmissionsTableView from './components/AdmissionsTableView';
 import HomeView from './components/HomeView';
 import Layout from './components/Layout';
+import SessionTimeoutModal from './components/SessionTimeoutModal';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ClinicalProvider } from './contexts/ClinicalContext';
 import { isAdminRole } from './services/adminService';
@@ -31,7 +32,17 @@ const ClinicalWorkspace: React.FC<{
 };
 
 const AppShell: React.FC = () => {
-  const { accountStatus, profile, authorizedRole, user, signingOut, signOut } = useAuth();
+  const {
+    accountStatus,
+    profile,
+    authorizedRole,
+    user,
+    signingOut,
+    sessionWarningVisible,
+    sessionWarningRemainingSeconds,
+    continueSession,
+    signOut
+  } = useAuth();
   const [currentView, setCurrentView] = useState<ViewState>('HOME');
 
   const isApproved = accountStatus === 'approved_active';
@@ -65,6 +76,13 @@ const AppShell: React.FC = () => {
             currentView={currentView}
             onNavigate={setCurrentView}
             canAccessAdmin={canAccessAdmin}
+          />
+          <SessionTimeoutModal
+            isOpen={isApproved && sessionWarningVisible}
+            remainingSeconds={sessionWarningRemainingSeconds}
+            signingOut={signingOut}
+            onContinue={continueSession}
+            onSignOut={() => void signOut({ reason: 'manual' })}
           />
         </ClinicalProvider>
       </AccountStatusGate>

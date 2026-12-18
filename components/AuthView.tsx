@@ -58,6 +58,9 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     clearAuthLinkError,
     signOutAdvisory,
     clearSignOutAdvisory,
+    inactivityNotice,
+    inactivityNoticeTitle,
+    clearInactivityNotice,
     pendingVerificationEmail,
     setPendingVerificationEmail,
     clearPasswordRecovery,
@@ -91,6 +94,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setInfoMessage(null);
     clearAuthLinkError();
     clearSignOutAdvisory();
+    clearInactivityNotice();
     setPassword('');
     setConfirmPassword('');
     setShowPassword(false);
@@ -113,6 +117,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setInfoMessage(null);
     clearAuthLinkError();
     clearSignOutAdvisory();
+    clearInactivityNotice();
 
     if (!email.trim() || !password) {
       setError('Please enter your email address and password.');
@@ -138,6 +143,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setInfoMessage(null);
     clearAuthLinkError();
     clearSignOutAdvisory();
+    clearInactivityNotice();
 
     const trimmedName = fullName.trim();
     const trimmedEmail = email.trim();
@@ -223,6 +229,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setInfoMessage(null);
     clearAuthLinkError();
     clearSignOutAdvisory();
+    clearInactivityNotice();
 
     if (!email.trim() || !email.trim().includes('@')) {
       setError('Please enter a valid email address.');
@@ -250,6 +257,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setInfoMessage(null);
     clearAuthLinkError();
     clearSignOutAdvisory();
+    clearInactivityNotice();
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
@@ -415,6 +423,35 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
               >
                 Create Account
               </button>
+            </div>
+          )}
+
+          {inactivityNotice && mode !== 'recovery' && (
+            <div className="mb-6 p-4 bg-slate-50 border border-slate-300 rounded-2xl space-y-2">
+              <div className="flex items-start space-x-3">
+                <div className="bg-slate-200 p-1.5 rounded-xl flex-shrink-0">
+                  <svg className="h-4 w-4 text-slate-700" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs font-black uppercase tracking-wider text-slate-900">
+                    {inactivityNoticeTitle}
+                  </p>
+                  <p className="text-sm font-semibold text-slate-700 leading-relaxed">
+                    {inactivityNotice}
+                  </p>
+                </div>
+              </div>
+              <div className="pl-9">
+                <button
+                  type="button"
+                  onClick={clearInactivityNotice}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700 hover:text-slate-950"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
           )}
 

@@ -9,6 +9,11 @@ export interface AuthStorageLike {
   key?: (index: number) => string | null;
 }
 
+export interface StoredAuthSnapshot {
+  userId: string | null;
+  accessToken: string | null;
+}
+
 export interface ControlledAuthStorageController {
   storageKey: string | null;
   storage: SupportedStorage;
@@ -18,6 +23,7 @@ export interface ControlledAuthStorageController {
   getEpoch: () => number;
   clearManagedAuthStorage: (expectedEpoch?: number) => string[];
   hasStoredAuthSession: () => boolean;
+  readStoredAuthSnapshot: () => StoredAuthSnapshot | null;
   getTrackedKeys: () => string[];
   createLogoutAbortController: () => AbortController;
   clearLogoutAbortController: (controller: AbortController) => void;
@@ -222,10 +228,7 @@ export const createControlledAuthStorage = (options?: {
     return removed;
   };
 
-  const hasStoredAuthSession = (): boolean => {
-    const backing = resolveBackingStorage();
-    if (!backing) return false;
-
+  const getCandidateAuthTokenKeys = (): Set<string> => {
     const candidateKeys = new Set<string>();
     if (managedStorageKey) {
       candidateKeys.add(managedStorageKey);
@@ -235,8 +238,14 @@ export const createControlledAuthStorage = (options?: {
         candidateKeys.add(key);
       }
     }
+    return candidateKeys;
+  };
 
-    for (const key of candidateKeys) {
+  const hasStoredAuthSession = (): boolean => {
+    const backing = resolveBackingStorage();
+    if (!backing) return false;
+
+    for (const key of getCandidateAuthTokenKeys()) {
       try {
         if (backing.getItem(key) !== null) {
           return true;
@@ -248,6 +257,55 @@ export const createControlledAuthStorage = (options?: {
     return false;
   };
 
+  const readStoredAuthSnapshot = (): StoredAuthSnapshot | null => {
+    const backing = resolveBackingStorage();
+    if (!backing) return null;
+
+    for (const key of getCandidateAuthTokenKeys()) {
+      try {
+        const raw = backing.getItem(key);
+        if (!raw) continue;
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          continue;
+        }
+        const record = parsed as Record<string, unknown>;
+        const nestedSession =
+          record.currentSession && typeof record.currentSession === 'object' && !Array.isArray(record.currentSession)
+            ? (record.currentSession as Record<string, unknown>)
+            : null;
+        const accessTokenCandidate =
+          typeof record.access_token === 'string'
+            ? record.access_token
+            : typeof nestedSession?.access_token === 'string'
+              ? nestedSession.access_token
+              : null;
+        const userRecord =
+          record.user && typeof record.user === 'object' && !Array.isArray(record.user)
+            ? (record.user as Record<string, unknown>)
+            : nestedSession?.user &&
+                typeof nestedSession.user === 'object' &&
+                !Array.isArray(nestedSession.user)
+              ? (nestedSession.user as Record<string, unknown>)
+              : null;
+        const userIdCandidate =
+          typeof userRecord?.id === 'string' && userRecord.id.length > 0
+            ? userRecord.id
+            : null;
+
+        if (accessTokenCandidate || userIdCandidate) {
+          return {
+            userId: userIdCandidate,
+            accessToken: accessTokenCandidate
+          };
+        }
+      } catch {
+        // Ignore parse/read errors for individual candidate keys
+      }
+    }
+    return null;
+  };
+
   return {
     storageKey: managedStorageKey,
     storage,
@@ -257,6 +315,7 @@ export const createControlledAuthStorage = (options?: {
     getEpoch: () => storageEpoch,
     clearManagedAuthStorage,
     hasStoredAuthSession,
+    readStoredAuthSnapshot,
     getTrackedKeys: () => Array.from(trackedKeys),
     createLogoutAbortController,
     clearLogoutAbortController,

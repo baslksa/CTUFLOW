@@ -1,5 +1,10 @@
 import type { AuthChangeEvent, Session, SupabaseClient, User } from '@supabase/supabase-js';
-import { DB_TEAM_CODES, USER_ROLES } from '../constants';
+import {
+  DB_TEAM_CODES,
+  SESSION_IDENTITY_UNAVAILABLE_MESSAGE,
+  SESSION_STORAGE_UNAVAILABLE_MESSAGE,
+  USER_ROLES
+} from '../constants';
 import type {
   Database,
   DbTeamCode,
@@ -12,10 +17,19 @@ import {
   allowAuthStorageWrites,
   authStorageController,
   type ControlledAuthStorageController,
+  type StoredAuthSnapshot,
   getSupabaseClient,
   isSupabaseConfigured,
   supabase
 } from './supabase';
+import {
+  clearPersistedActivity,
+  extractSessionIdFromAccessToken,
+  extractSessionIdentity,
+  isSameSessionIdentity,
+  recordFreshLoginActivity,
+  type SessionIdentity
+} from './inactivityService';
 
 export interface SignUpInput {
   email: string;
@@ -43,11 +57,13 @@ export interface SignOutResult {
   remoteRevoked: boolean;
   localCleared: boolean;
   advisory: string | null;
+  skippedDueToSessionChange?: boolean;
 }
 
 export interface ExecuteSignOutOptions {
   globalTimeoutMs?: number;
   localTimeoutMs?: number;
+  expectedIdentity?: SessionIdentity | null;
 }
 
 export const DEFAULT_SIGNOUT_GLOBAL_TIMEOUT_MS = 5000;
@@ -55,6 +71,22 @@ export const DEFAULT_SIGNOUT_LOCAL_TIMEOUT_MS = 1500;
 
 export const REMOTE_SIGNOUT_UNCONFIRMED_ADVISORY =
   'You have been signed out of this device and your local session has been cleared. However, remote server session revocation could not be confirmed due to a network issue or timeout. Any previously issued tokens or sessions on other devices may remain active until they expire.';
+
+const extractIdentityFromStoredSnapshot = (
+  snapshot: StoredAuthSnapshot | null
+): SessionIdentity | null => {
+  if (!snapshot?.userId || !snapshot.accessToken) {
+    return null;
+  }
+  const sessionId = extractSessionIdFromAccessToken(snapshot.accessToken);
+  if (!sessionId) {
+    return null;
+  }
+  return {
+    userId: snapshot.userId,
+    sessionId
+  };
+};
 
 const raceWithTimeout = async <T>(
   operation: Promise<T>,
@@ -87,10 +119,33 @@ export const executeSecureSignOut = async (
   storageController: ControlledAuthStorageController = authStorageController,
   options?: ExecuteSignOutOptions
 ): Promise<SignOutResult> => {
+  const storedIdentity = extractIdentityFromStoredSnapshot(
+    storageController.readStoredAuthSnapshot()
+  );
+  const expectedIdentity = options?.expectedIdentity;
+
+  // Never allow a delayed sign-out callback from session S1 to revoke or wipe a newer session S2
+  if (
+    expectedIdentity &&
+    storedIdentity &&
+    !isSameSessionIdentity(expectedIdentity, storedIdentity)
+  ) {
+    return {
+      remoteRevoked: false,
+      localCleared: false,
+      advisory: null,
+      skippedDueToSessionChange: true
+    };
+  }
+
+  const terminatingIdentity = expectedIdentity ?? storedIdentity;
   const signOutEpoch = storageController.beginSignOutWriteBlock();
 
   if (!client) {
     storageController.clearManagedAuthStorage(signOutEpoch);
+    if (terminatingIdentity && storageController.getEpoch() === signOutEpoch) {
+      clearPersistedActivity(terminatingIdentity);
+    }
     return {
       remoteRevoked: true,
       localCleared: !storageController.hasStoredAuthSession(),
@@ -146,6 +201,10 @@ export const executeSecureSignOut = async (
   storageController.clearManagedAuthStorage(signOutEpoch);
 
   const supersededByNewAuth = storageController.getEpoch() !== signOutEpoch;
+  if (!supersededByNewAuth && terminatingIdentity) {
+    clearPersistedActivity(terminatingIdentity);
+  }
+
   return {
     remoteRevoked,
     localCleared: supersededByNewAuth ? true : !storageController.hasStoredAuthSession(),
@@ -154,6 +213,35 @@ export const executeSecureSignOut = async (
 };
 
 let activeSignOutPromise: Promise<SignOutResult> | null = null;
+let freshAuthInitCount = 0;
+let freshAuthInitPromise: Promise<void> | null = null;
+let resolveFreshAuthInit: (() => void) | null = null;
+
+const beginFreshAuthInitialization = (): (() => void) => {
+  freshAuthInitCount += 1;
+  if (!freshAuthInitPromise) {
+    freshAuthInitPromise = new Promise<void>((resolve) => {
+      resolveFreshAuthInit = resolve;
+    });
+  }
+  let finished = false;
+  return () => {
+    if (finished) return;
+    finished = true;
+    freshAuthInitCount = Math.max(0, freshAuthInitCount - 1);
+    if (freshAuthInitCount === 0 && resolveFreshAuthInit) {
+      const done = resolveFreshAuthInit;
+      freshAuthInitPromise = null;
+      resolveFreshAuthInit = null;
+      done();
+    }
+  };
+};
+
+export const waitForFreshAuthInitialization = (): Promise<void> =>
+  freshAuthInitPromise ?? Promise.resolve();
+
+export const isFreshAuthInitializationActive = (): boolean => freshAuthInitCount > 0;
 
 const VALID_SELF_REGISTRATION_ROLES: readonly SelfRegistrationRole[] = [
   'resident',
@@ -225,6 +313,32 @@ export const detectRecoveryInUrl = (href?: string): boolean => {
   if (hasError) return false;
 
   return hashParams.get('type') === 'recovery' || searchParams.get('type') === 'recovery';
+};
+
+/**
+ * Returns true only when the URL contains an actual Supabase email-verification callback
+ * credential alongside `type=signup` (never matches a bare `?type=signup` query string).
+ */
+export const detectFreshEmailVerificationInUrl = (href?: string): boolean => {
+  const extracted = extractAuthUrlParams(href);
+  if (!extracted) return false;
+
+  const { searchParams, hashParams } = extracted;
+  const hasError = Boolean(
+    hashParams.get('error') ||
+      hashParams.get('error_code') ||
+      searchParams.get('error') ||
+      searchParams.get('error_code')
+  );
+  if (hasError) return false;
+
+  const isHashSignupCallback =
+    hashParams.get('type') === 'signup' && Boolean(hashParams.get('access_token'));
+  const isSearchSignupCallback =
+    searchParams.get('type') === 'signup' &&
+    Boolean(searchParams.get('token_hash') || searchParams.get('code'));
+
+  return isHashSignupCallback || isSearchSignupCallback;
 };
 
 export const parseAuthCallbackError = (href?: string): AuthCallbackError | null => {
@@ -387,23 +501,46 @@ export const authService = {
 
   async signIn(email: string, password: string): Promise<{ session: Session | null; user: User | null }> {
     const client = getSupabaseClient();
-    if (activeSignOutPromise) {
-      await activeSignOutPromise;
-    }
-    allowAuthStorageWrites();
-    const { data, error } = await client.auth.signInWithPassword({
-      email: email.trim(),
-      password
-    });
+    const finishFreshAuth = beginFreshAuthInitialization();
+    try {
+      if (activeSignOutPromise) {
+        await activeSignOutPromise;
+      }
+      allowAuthStorageWrites();
+      const { data, error } = await client.auth.signInWithPassword({
+        email: email.trim(),
+        password
+      });
 
-    if (error) {
-      throw new Error(error.message);
-    }
+      if (error) {
+        throw new Error(error.message);
+      }
 
-    return {
-      session: data.session,
-      user: data.user
-    };
+      if (data.session) {
+        const identity = extractSessionIdentity(data.session);
+        if (!identity) {
+          await executeSecureSignOut(client, authStorageController, {
+            expectedIdentity: null
+          });
+          throw new Error(SESSION_IDENTITY_UNAVAILABLE_MESSAGE);
+        }
+
+        const activityResult = recordFreshLoginActivity(identity);
+        if (!activityResult.ok) {
+          await executeSecureSignOut(client, authStorageController, {
+            expectedIdentity: identity
+          });
+          throw new Error(SESSION_STORAGE_UNAVAILABLE_MESSAGE);
+        }
+      }
+
+      return {
+        session: data.session,
+        user: data.user
+      };
+    } finally {
+      finishFreshAuth();
+    }
   },
 
   async signUp(input: SignUpInput): Promise<{
@@ -412,59 +549,80 @@ export const authService = {
     needsEmailVerification: boolean;
   }> {
     const client = getSupabaseClient();
-    if (activeSignOutPromise) {
-      await activeSignOutPromise;
-    }
-    allowAuthStorageWrites();
-    const trimmedName = input.fullName.trim();
-    const trimmedEmail = input.email.trim();
-
-    if (!trimmedName) {
-      throw new Error('Full name is required.');
-    }
-
-    if (!VALID_SELF_REGISTRATION_ROLES.includes(input.requestedRole)) {
-      throw new Error('Selected role is not permitted for self-registration.');
-    }
-
-    let metadata: RegistrationMetadata;
-    if (input.requestedRole === 'consultant') {
-      if (!input.requestedTeam || !isValidDbTeamCode(input.requestedTeam)) {
-        throw new Error('Please select your CTU team.');
+    const finishFreshAuth = beginFreshAuthInitialization();
+    try {
+      if (activeSignOutPromise) {
+        await activeSignOutPromise;
       }
-      metadata = {
-        full_name: trimmedName,
-        requested_role: 'consultant',
-        requested_team: input.requestedTeam
-      };
-    } else {
-      metadata = {
-        full_name: trimmedName,
-        requested_role: input.requestedRole,
-        requested_team: null
-      };
-    }
+      allowAuthStorageWrites();
+      const trimmedName = input.fullName.trim();
+      const trimmedEmail = input.email.trim();
 
-    const { data, error } = await client.auth.signUp({
-      email: trimmedEmail,
-      password: input.password,
-      options: {
-        data: metadata,
-        emailRedirectTo: getRedirectUrl()
+      if (!trimmedName) {
+        throw new Error('Full name is required.');
       }
-    });
 
-    if (error) {
-      throw new Error(error.message);
+      if (!VALID_SELF_REGISTRATION_ROLES.includes(input.requestedRole)) {
+        throw new Error('Selected role is not permitted for self-registration.');
+      }
+
+      let metadata: RegistrationMetadata;
+      if (input.requestedRole === 'consultant') {
+        if (!input.requestedTeam || !isValidDbTeamCode(input.requestedTeam)) {
+          throw new Error('Please select your CTU team.');
+        }
+        metadata = {
+          full_name: trimmedName,
+          requested_role: 'consultant',
+          requested_team: input.requestedTeam
+        };
+      } else {
+        metadata = {
+          full_name: trimmedName,
+          requested_role: input.requestedRole,
+          requested_team: null
+        };
+      }
+
+      const { data, error } = await client.auth.signUp({
+        email: trimmedEmail,
+        password: input.password,
+        options: {
+          data: metadata,
+          emailRedirectTo: getRedirectUrl()
+        }
+      });
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      const needsEmailVerification = !data.session || !isEmailVerified(data.user);
+      if (!needsEmailVerification && data.session) {
+        const identity = extractSessionIdentity(data.session);
+        if (!identity) {
+          await executeSecureSignOut(client, authStorageController, {
+            expectedIdentity: null
+          });
+          throw new Error(SESSION_IDENTITY_UNAVAILABLE_MESSAGE);
+        }
+        const activityResult = recordFreshLoginActivity(identity);
+        if (!activityResult.ok) {
+          await executeSecureSignOut(client, authStorageController, {
+            expectedIdentity: identity
+          });
+          throw new Error(SESSION_STORAGE_UNAVAILABLE_MESSAGE);
+        }
+      }
+
+      return {
+        user: data.user,
+        session: data.session,
+        needsEmailVerification
+      };
+    } finally {
+      finishFreshAuth();
     }
-
-    const needsEmailVerification = !data.session || !isEmailVerified(data.user);
-
-    return {
-      user: data.user,
-      session: data.session,
-      needsEmailVerification
-    };
   },
 
   async resendVerificationEmail(email: string): Promise<void> {
@@ -505,18 +663,60 @@ export const authService = {
 
   async updatePassword(newPassword: string): Promise<void> {
     const client = getSupabaseClient();
-    const { error } = await client.auth.updateUser({
-      password: newPassword
-    });
+    const finishFreshAuth = beginFreshAuthInitialization();
+    try {
+      const { error } = await client.auth.updateUser({
+        password: newPassword
+      });
 
-    if (error) {
-      throw new Error(error.message);
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      const { data: sessionData, error: sessionError } = await client.auth.getSession();
+      if (sessionError) {
+        throw new Error(sessionError.message);
+      }
+
+      if (sessionData.session) {
+        const identity = extractSessionIdentity(sessionData.session);
+        if (!identity) {
+          await executeSecureSignOut(client, authStorageController, {
+            expectedIdentity: null
+          });
+          throw new Error(SESSION_IDENTITY_UNAVAILABLE_MESSAGE);
+        }
+
+        const activityResult = recordFreshLoginActivity(identity);
+        if (!activityResult.ok) {
+          await executeSecureSignOut(client, authStorageController, {
+            expectedIdentity: identity
+          });
+          throw new Error(SESSION_STORAGE_UNAVAILABLE_MESSAGE);
+        }
+      }
+    } finally {
+      finishFreshAuth();
     }
   },
 
   signOut(options?: ExecuteSignOutOptions): Promise<SignOutResult> {
     if (activeSignOutPromise) {
       return activeSignOutPromise;
+    }
+
+    if (options?.expectedIdentity) {
+      const storedIdentity = extractIdentityFromStoredSnapshot(
+        authStorageController.readStoredAuthSnapshot()
+      );
+      if (storedIdentity && !isSameSessionIdentity(options.expectedIdentity, storedIdentity)) {
+        return Promise.resolve({
+          remoteRevoked: false,
+          localCleared: false,
+          advisory: null,
+          skippedDueToSessionChange: true
+        });
+      }
     }
 
     const pending = (!isSupabaseConfigured || !supabase
