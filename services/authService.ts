@@ -30,6 +30,7 @@ import {
   recordFreshLoginActivity,
   type SessionIdentity
 } from './inactivityService';
+import { validateNewPassword } from './passwordPolicy';
 
 export interface SignUpInput {
   email: string;
@@ -566,6 +567,11 @@ export const authService = {
         throw new Error('Selected role is not permitted for self-registration.');
       }
 
+      const passwordCheck = validateNewPassword(input.password);
+      if (!passwordCheck.valid) {
+        throw new Error(passwordCheck.error ?? 'Password does not meet security requirements.');
+      }
+
       let metadata: RegistrationMetadata;
       if (input.requestedRole === 'consultant') {
         if (!input.requestedTeam || !isValidDbTeamCode(input.requestedTeam)) {
@@ -662,6 +668,11 @@ export const authService = {
   },
 
   async updatePassword(newPassword: string): Promise<void> {
+    const passwordCheck = validateNewPassword(newPassword);
+    if (!passwordCheck.valid) {
+      throw new Error(passwordCheck.error ?? 'Password does not meet security requirements.');
+    }
+
     const client = getSupabaseClient();
     const finishFreshAuth = beginFreshAuthInitialization();
     try {

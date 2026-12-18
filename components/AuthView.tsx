@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { DB_TO_FRONTEND_TEAM } from '../constants';
+import { DB_TO_FRONTEND_TEAM, PASSWORD_MIN_LENGTH } from '../constants';
 import { useAuth } from '../contexts/AuthContext';
 import { authService } from '../services/authService';
+import {
+  doPasswordsMatch,
+  evaluatePasswordPolicy,
+  validateNewPassword,
+  type PasswordPolicyEvaluation
+} from '../services/passwordPolicy';
 import type { DbTeamCode, SelfRegistrationRole } from '../types';
 
 export type AuthScreenMode =
@@ -51,6 +57,81 @@ const EyeIcon: React.FC<{ visible: boolean }> = ({ visible }) =>
       />
     </svg>
   );
+
+const RequirementItem: React.FC<{
+  met: boolean;
+  failed: boolean;
+  label: string;
+}> = ({ met, failed, label }) => (
+  <li
+    className={`flex items-start space-x-2 text-xs font-medium ${
+      met ? 'text-emerald-700' : failed ? 'text-red-700' : 'text-slate-500'
+    }`}
+  >
+    <span className="mt-0.5 flex-shrink-0" aria-hidden="true">
+      {met ? (
+        <svg className="h-3.5 w-3.5 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.75} d="M5 13l4 4L19 7" />
+        </svg>
+      ) : failed ? (
+        <svg className="h-3.5 w-3.5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.75} d="M6 18L18 6M6 6l12 12" />
+        </svg>
+      ) : (
+        <svg className="h-3.5 w-3.5 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <circle cx="12" cy="12" r="8" strokeWidth={2.25} />
+        </svg>
+      )}
+    </span>
+    <span>{label}</span>
+  </li>
+);
+
+const PasswordRequirementsFeedback: React.FC<{
+  id: string;
+  evaluation: PasswordPolicyEvaluation;
+}> = ({ id, evaluation }) => {
+  const { hasInput, minLength, notWhitespaceOnly, withinMaxBytes, notCommonOrRepeated } =
+    evaluation.checks;
+  const showByteLimitWarning = hasInput && (!withinMaxBytes || evaluation.utf8ByteLength > 60);
+
+  return (
+    <div
+      id={id}
+      aria-live="polite"
+      className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2"
+    >
+      <ul className="space-y-1.5">
+        <RequirementItem
+          met={minLength && notWhitespaceOnly}
+          failed={hasInput && (!minLength || !notWhitespaceOnly)}
+          label={
+            hasInput && !notWhitespaceOnly
+              ? 'Cannot contain only spaces or whitespace'
+              : `At least ${evaluation.minLength} characters (${evaluation.charCount}/${evaluation.minLength})`
+          }
+        />
+        <RequirementItem
+          met={notCommonOrRepeated}
+          failed={hasInput && notWhitespaceOnly && !notCommonOrRepeated}
+          label="Not a common or single repeated password"
+        />
+        <RequirementItem
+          met={hasInput && withinMaxBytes}
+          failed={hasInput && !withinMaxBytes}
+          label={
+            showByteLimitWarning
+              ? `Maximum ${evaluation.maxUtf8Bytes} UTF-8 bytes (${evaluation.utf8ByteLength}/${evaluation.maxUtf8Bytes})`
+              : `Up to ${evaluation.maxUtf8Bytes} UTF-8 bytes`
+          }
+        />
+      </ul>
+      <p className="text-[11px] text-slate-500 leading-snug">
+        Spaces and passphrases are allowed. Uppercase, numbers, and symbols are optional.
+      </p>
+    </div>
+  );
+};
 
 const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
   const {
@@ -128,6 +209,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     try {
       await authService.signIn(email, password);
       setPassword('');
+      setShowPassword(false);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to sign in. Please check your credentials.'
@@ -158,12 +240,13 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
       return;
     }
 
-    if (password.length < 8) {
-      setError('Password must be at least 8 characters long.');
+    const passwordCheck = validateNewPassword(password);
+    if (!passwordCheck.valid) {
+      setError(passwordCheck.error ?? 'Password does not meet security requirements.');
       return;
     }
 
-    if (password !== confirmPassword) {
+    if (!doPasswordsMatch(password, confirmPassword)) {
       setError('Passwords do not match.');
       return;
     }
@@ -185,6 +268,8 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
 
       setPassword('');
       setConfirmPassword('');
+      setShowPassword(false);
+      setShowConfirmPassword(false);
 
       if (result.needsEmailVerification && !result.session) {
         setPendingVerificationEmail(trimmedEmail);
@@ -285,12 +370,13 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
     setError(null);
     setInfoMessage(null);
 
-    if (password.length < 8) {
-      setError('New password must be at least 8 characters long.');
+    const passwordCheck = validateNewPassword(password);
+    if (!passwordCheck.valid) {
+      setError(passwordCheck.error ?? 'Password does not meet security requirements.');
       return;
     }
 
-    if (password !== confirmPassword) {
+    if (!doPasswordsMatch(password, confirmPassword)) {
       setError('Passwords do not match.');
       return;
     }
@@ -300,6 +386,8 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
       await authService.updatePassword(password);
       setPassword('');
       setConfirmPassword('');
+      setShowPassword(false);
+      setShowConfirmPassword(false);
       clearPasswordRecovery();
       await refreshAuthorization();
       setInfoMessage('Your password has been updated.');
@@ -311,6 +399,11 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
       setSubmitting(false);
     }
   };
+
+  const passwordEvaluation = evaluatePasswordPolicy(password);
+  const confirmHasInput = confirmPassword.length > 0;
+  const confirmMatches = confirmHasInput && doPasswordsMatch(password, confirmPassword);
+  const confirmMismatch = confirmHasInput && !confirmMatches;
 
   if (mode === 'sign_up' && pendingVerificationEmail) {
     return (
@@ -591,6 +684,7 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
                   <button
                     type="button"
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
                     onClick={() => setShowPassword((prev) => !prev)}
                     className="absolute inset-y-0 right-0 pr-4 flex items-center text-slate-400 hover:text-slate-600"
                   >
@@ -695,22 +789,28 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
                     id="signup-password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="new-password"
+                    aria-describedby="signup-password-requirements"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 8 characters"
+                    placeholder={`Minimum ${PASSWORD_MIN_LENGTH} characters`}
                     className="w-full px-4 py-3.5 pr-12 bg-slate-50 border-2 border-slate-100 rounded-2xl focus:bg-white focus:ring-4 focus:ring-emerald-100 focus:border-emerald-400 outline-none transition-all font-semibold text-slate-900"
                     required
-                    minLength={8}
+                    minLength={PASSWORD_MIN_LENGTH}
                   />
                   <button
                     type="button"
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
                     onClick={() => setShowPassword((prev) => !prev)}
                     className="absolute inset-y-0 right-0 pr-4 flex items-center text-slate-400 hover:text-slate-600"
                   >
                     <EyeIcon visible={showPassword} />
                   </button>
                 </div>
+                <PasswordRequirementsFeedback
+                  id="signup-password-requirements"
+                  evaluation={passwordEvaluation}
+                />
               </div>
 
               <div className="space-y-2">
@@ -722,22 +822,43 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
                     id="signup-confirm-password"
                     type={showConfirmPassword ? 'text' : 'password'}
                     autoComplete="new-password"
+                    aria-describedby={confirmHasInput ? 'signup-confirm-feedback' : undefined}
+                    aria-invalid={confirmMismatch || undefined}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Re-enter your password"
-                    className="w-full px-4 py-3.5 pr-12 bg-slate-50 border-2 border-slate-100 rounded-2xl focus:bg-white focus:ring-4 focus:ring-emerald-100 focus:border-emerald-400 outline-none transition-all font-semibold text-slate-900"
+                    className={`w-full px-4 py-3.5 pr-12 bg-slate-50 border-2 rounded-2xl focus:bg-white focus:ring-4 outline-none transition-all font-semibold text-slate-900 ${
+                      confirmMismatch
+                        ? 'border-red-300 focus:ring-red-100 focus:border-red-400'
+                        : confirmMatches
+                          ? 'border-emerald-300 focus:ring-emerald-100 focus:border-emerald-400'
+                          : 'border-slate-100 focus:ring-emerald-100 focus:border-emerald-400'
+                    }`}
                     required
-                    minLength={8}
+                    minLength={PASSWORD_MIN_LENGTH}
                   />
                   <button
                     type="button"
                     aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showConfirmPassword}
                     onClick={() => setShowConfirmPassword((prev) => !prev)}
                     className="absolute inset-y-0 right-0 pr-4 flex items-center text-slate-400 hover:text-slate-600"
                   >
                     <EyeIcon visible={showConfirmPassword} />
                   </button>
                 </div>
+                {confirmHasInput && (
+                  <p
+                    id="signup-confirm-feedback"
+                    role="status"
+                    aria-live="polite"
+                    className={`text-xs font-semibold ml-1 ${
+                      confirmMismatch ? 'text-red-600' : 'text-emerald-700'
+                    }`}
+                  >
+                    {confirmMismatch ? 'Passwords do not match.' : 'Passwords match.'}
+                  </p>
+                )}
               </div>
 
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl text-xs text-slate-600 leading-relaxed">
@@ -863,22 +984,28 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
                     id="recovery-password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="new-password"
+                    aria-describedby="recovery-password-requirements"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 8 characters"
+                    placeholder={`Minimum ${PASSWORD_MIN_LENGTH} characters`}
                     className="w-full px-4 py-3.5 pr-12 bg-slate-50 border-2 border-slate-100 rounded-2xl focus:bg-white focus:ring-4 focus:ring-emerald-100 focus:border-emerald-400 outline-none transition-all font-semibold text-slate-900"
                     required
-                    minLength={8}
+                    minLength={PASSWORD_MIN_LENGTH}
                   />
                   <button
                     type="button"
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
                     onClick={() => setShowPassword((prev) => !prev)}
                     className="absolute inset-y-0 right-0 pr-4 flex items-center text-slate-400 hover:text-slate-600"
                   >
                     <EyeIcon visible={showPassword} />
                   </button>
                 </div>
+                <PasswordRequirementsFeedback
+                  id="recovery-password-requirements"
+                  evaluation={passwordEvaluation}
+                />
               </div>
 
               <div className="space-y-2">
@@ -890,22 +1017,43 @@ const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'sign_in' }) => {
                     id="recovery-confirm-password"
                     type={showConfirmPassword ? 'text' : 'password'}
                     autoComplete="new-password"
+                    aria-describedby={confirmHasInput ? 'recovery-confirm-feedback' : undefined}
+                    aria-invalid={confirmMismatch || undefined}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Re-enter new password"
-                    className="w-full px-4 py-3.5 pr-12 bg-slate-50 border-2 border-slate-100 rounded-2xl focus:bg-white focus:ring-4 focus:ring-emerald-100 focus:border-emerald-400 outline-none transition-all font-semibold text-slate-900"
+                    className={`w-full px-4 py-3.5 pr-12 bg-slate-50 border-2 rounded-2xl focus:bg-white focus:ring-4 outline-none transition-all font-semibold text-slate-900 ${
+                      confirmMismatch
+                        ? 'border-red-300 focus:ring-red-100 focus:border-red-400'
+                        : confirmMatches
+                          ? 'border-emerald-300 focus:ring-emerald-100 focus:border-emerald-400'
+                          : 'border-slate-100 focus:ring-emerald-100 focus:border-emerald-400'
+                    }`}
                     required
-                    minLength={8}
+                    minLength={PASSWORD_MIN_LENGTH}
                   />
                   <button
                     type="button"
                     aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showConfirmPassword}
                     onClick={() => setShowConfirmPassword((prev) => !prev)}
                     className="absolute inset-y-0 right-0 pr-4 flex items-center text-slate-400 hover:text-slate-600"
                   >
                     <EyeIcon visible={showConfirmPassword} />
                   </button>
                 </div>
+                {confirmHasInput && (
+                  <p
+                    id="recovery-confirm-feedback"
+                    role="status"
+                    aria-live="polite"
+                    className={`text-xs font-semibold ml-1 ${
+                      confirmMismatch ? 'text-red-600' : 'text-emerald-700'
+                    }`}
+                  >
+                    {confirmMismatch ? 'Passwords do not match.' : 'Passwords match.'}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-3">

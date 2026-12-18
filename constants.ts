@@ -23,6 +23,10 @@ export const CTU_ORDER: CTUTeam[] = [
 // 2 days in milliseconds (2 * 24 * 60 * 60 * 1000)
 export const RETENTION_PERIOD_MS = 172800000;
 
+// Password policy configuration (Phase G3.3.2 — aligned with ctuflow-dev Email provider)
+export const PASSWORD_MIN_LENGTH = 9;
+export const PASSWORD_MAX_UTF8_BYTES = 72; // Standard bcrypt UTF-8 byte boundary (verify >72B behavior on backend)
+
 // Session inactivity timeout & warning configuration (Phase G3.2 / G3.2.1)
 export const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 export const INACTIVITY_WARNING_DURATION_MS = 60 * 1000; // 60 seconds
